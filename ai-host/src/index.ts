@@ -3,6 +3,7 @@
 //   GET  /          programmer web page (channel moods, preview, rebuild)
 //   GET  /health    liveness
 //   GET  /status    settings summary, clip counts, last pass
+//   GET  /health/checks  setup checks with fixes (see health.ts); ?refresh=1 skips the cache
 //   POST /generate  run a pass now
 //   GET  /llm-usage token usage and limits; POST to change the limits
 // `--once` runs a single pass and exits (handy for testing).
@@ -20,7 +21,7 @@ import { handleUi } from './ui/shell.js';
 import { systemHtml } from './system.js';
 import { loadConfig, readSettingsFile } from './config.js';
 import { RESTART_EXIT_CODE, setupRoutes, supervised } from './setup.js';
-import { createLlm } from './llm.js';
+import { createLlm, llmConfigProblem } from './llm.js';
 import { TokenBudget } from './usage.js';
 import { createTts } from './tts.js';
 import { Station } from './station.js';
@@ -30,6 +31,7 @@ import { IntroMaker } from './programmer/intros.js';
 import { stylesRoutes } from './styles-web.js';
 import { LogoService } from './logos/index.js';
 import { logoRoutes } from './logos/web.js';
+import { HealthChecker } from './health.js';
 
 const cfg = loadConfig();
 const budget = new TokenBudget(
@@ -46,6 +48,18 @@ const programmerHttp = programmerRoutes(programmer);
 const stylesHttp = stylesRoutes(station, cfg.station);
 const logos = new LogoService(cfg.clips.dir, station.tunarr, programmer, cfg.tunarr.publicUrl, cfg.tunarr.url);
 const logosHttp = logoRoutes(logos, cfg.station);
+const health = new HealthChecker({
+  cfg,
+  clipCounts: () => {
+    const counts: Record<string, number> = {};
+    for (const r of station.store.all()) counts[r.kind] = (counts[r.kind] ?? 0) + 1;
+    return counts;
+  },
+  lastPass: () => station.lastPass,
+  budget: () => (llm.budget ? budget.summary() : null),
+  publicUrl: () => logos.publicUrl(),
+  llmActive: cfg.llm.provider !== 'none' && !llmConfigProblem(cfg.llm),
+});
 
 /** Restarts in place to apply saved setup (supervisor.mjs starts us again). */
 function restartForSettings(): boolean {
@@ -130,6 +144,13 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true });
   if (req.method === 'GET' && req.url === '/status') return send(200, status());
+  if (req.method === 'GET' && (req.url === '/health/checks' || req.url?.startsWith('/health/checks?'))) {
+    health.report(/[?&]refresh=1\b/.test(req.url)).then(
+      (r) => send(200, r),
+      (err) => send(500, { error: (err as Error).message }),
+    );
+    return;
+  }
   if (req.method === 'GET' && req.url === '/system') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(systemHtml(cfg.station));

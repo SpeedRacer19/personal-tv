@@ -1,5 +1,7 @@
 // The holiday calendar: which holiday a "Holiday" channel is playing now and
 // which comes next, plus the day-of greeting for station IDs and intros.
+// Which holidays are on follows the countries and religions picked on the page
+// (holiday-list.ts tags each one), and any holiday can be switched by hand.
 //
 // By default a holiday channel never has a gap: as soon as one holiday ends it
 // starts playing the next one (Halloween ends, Veterans Day begins, then
@@ -29,10 +31,36 @@ export const RuleSchema = z.discriminatedUnion('type', [
     weekday: z.number().int().min(0).max(6),
     n: z.number().int().min(-1).max(5).refine((n) => n !== 0),
   }),
-  /** Days from Western Easter Sunday (0 = Easter, -2 = Good Friday). */
-  z.object({ type: z.literal('easter'), offset: z.number().int().min(-60).max(60).default(0) }),
-  /** The first new or full moon on or after a date (MM-DD). Accurate to about a day. */
-  z.object({ type: z.literal('moon'), phase: z.enum(['new', 'full']), from: z.string().regex(/^\d\d-\d\d$/) }),
+  /** A weekday on or before a date, e.g. Victoria Day = the Monday on or before May 24. */
+  z.object({
+    type: z.literal('onOrBefore'),
+    month: z.number().int().min(1).max(12),
+    day: z.number().int().min(1).max(31),
+    weekday: z.number().int().min(0).max(6),
+  }),
+  /** Days from Easter Sunday (0 = Easter, -2 = Good Friday), Western or Orthodox. */
+  z.object({
+    type: z.literal('easter'),
+    offset: z.number().int().min(-60).max(60).default(0),
+    calendar: z.enum(['western', 'orthodox']).default('western'),
+  }),
+  /**
+   * A new or full moon: the first on or after a date (MM-DD), the last on or
+   * before it, or the one nearest it. Accurate to about a day.
+   */
+  z.object({
+    type: z.literal('moon'),
+    phase: z.enum(['new', 'full']),
+    from: z.string().regex(/^\d\d-\d\d$/),
+    mode: z.enum(['after', 'before', 'nearest']).default('after'),
+  }),
+  /** A date in the Hebrew calendar (month 1 = Nisan ... 7 = Tishrei ... 12 = Adar, Adar II in leap years). */
+  z.object({ type: z.literal('hebrew'), month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(30) }),
+  /**
+   * A date in the Islamic calendar (month 9 = Ramadan, 10 = Shawwal, 12 = Dhu al-Hijjah),
+   * by the arithmetic calendar: within a day or two of the local moon sighting.
+   */
+  z.object({ type: z.literal('hijri'), month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(30) }),
   /** Exact dates (YYYY-MM-DD), for anything else. */
   z.object({ type: z.literal('dates'), dates: z.array(z.string().regex(/^\d{4}-\d\d-\d\d$/)).min(1) }),
 ]);
@@ -41,8 +69,15 @@ export type Rule = z.infer<typeof RuleSchema>;
 export const HolidaySchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
   name: z.string().min(1).max(60),
-  enabled: z.boolean().default(true),
+  /** On or off whatever the country and religion picks; unset = follows them. */
+  enabled: z.boolean().optional(),
   rule: RuleSchema,
+  /** Countries that keep it (ISO codes, "*" = everywhere). */
+  countries: list,
+  /** Religions or traditions that keep it. */
+  faiths: list,
+  /** Days to move the computed date, e.g. +1 when your community observes a day later. */
+  shift: z.number().int().min(-30).max(30).default(0),
   /** How many days the holiday itself lasts (Songkran = 3). */
   days: z.number().int().min(1).max(31).default(1),
   /** Lead-in days, used only by channels that rest between holidays. */
@@ -59,32 +94,14 @@ export const HolidaySchema = z.object({
   keywords: list,
 });
 export type Holiday = z.infer<typeof HolidaySchema>;
+/** A holiday as the rest of the app sees it: `enabled` worked out from the picks. */
+export type ActiveHoliday = Holiday & { enabled: boolean; why: string };
 
-const fixed = (month: number, day: number): Rule => ({ type: 'fixed', month, day });
-const nth = (month: number, weekday: number, n: number): Rule => ({ type: 'nth', month, weekday, n });
-const h = (o: z.input<typeof HolidaySchema>): Holiday => HolidaySchema.parse(o);
+import { COUNTRIES, FAITHS, HOLIDAY_INPUTS } from './holiday-list.js';
+export { COUNTRIES, FAITHS };
 
-/** The built-in list. US holidays are on; Thai and Lunar New Year ones are listed but off. */
-export const DEFAULT_HOLIDAYS: Holiday[] = [
-  h({ id: 'new-year', name: "New Year's", rule: fixed(1, 1), leadDays: 5, greeting: 'Happy New Year', mood: "New Year's Eve parties, fresh starts, champagne and countdowns", labels: ["New Year's", 'New Year'], keywords: ["new year's eve", 'new year', 'countdown', 'midnight'] }),
-  h({ id: 'mlk-day', name: 'Martin Luther King Jr. Day', rule: nth(1, 1, 3), greeting: 'Honoring Dr. Martin Luther King Jr.', mood: 'civil rights history, justice and courage', labels: ['Civil Rights'], keywords: ['martin luther king', 'civil rights', 'selma', 'segregation'] }),
-  h({ id: 'valentines', name: "Valentine's Day", rule: fixed(2, 14), leadDays: 7, greeting: "Happy Valentine's Day", mood: 'romance, love stories and romantic comedies', labels: ["Valentine's Day", 'Valentines'], genres: ['Romance'], keywords: ['valentine', 'love story', 'wedding', 'romance'] }),
-  h({ id: 'presidents-day', name: "Presidents' Day", rule: nth(2, 1, 3), greeting: "Happy Presidents' Day", mood: 'presidents, the White House and American history', labels: ["Presidents' Day"], keywords: ['president', 'white house', 'lincoln', 'washington', 'oval office'] }),
-  h({ id: 'st-patricks', name: "St. Patrick's Day", rule: fixed(3, 17), greeting: "Happy St. Patrick's Day", mood: 'Irish stories, luck and green', labels: ["St. Patrick's Day", 'St Patricks Day'], keywords: ['irish', 'ireland', 'dublin', 'leprechaun', 'st. patrick'] }),
-  h({ id: 'easter', name: 'Easter', rule: { type: 'easter', offset: 0 }, leadDays: 7, greeting: 'Happy Easter', mood: 'Easter, spring, family films and Bible epics', labels: ['Easter'], keywords: ['easter', 'bunny', 'resurrection', 'jesus', 'passion', 'moses', 'spring'] }),
-  h({ id: 'mothers-day', name: "Mother's Day", rule: nth(5, 0, 2), greeting: "Happy Mother's Day", mood: 'mothers, family and heartfelt stories', labels: ["Mother's Day"], keywords: ['mother', 'mom', 'mum', 'motherhood'] }),
-  h({ id: 'memorial-day', name: 'Memorial Day', rule: nth(5, 1, -1), greeting: 'Remembering the fallen this Memorial Day', mood: 'war films and stories of sacrifice', labels: ['Memorial Day'], genres: ['War'], keywords: ['soldier', 'military', 'veteran', 'world war', 'vietnam', 'platoon'] }),
-  h({ id: 'fathers-day', name: "Father's Day", rule: nth(6, 0, 3), greeting: "Happy Father's Day", mood: 'fathers, dads and family adventures', labels: ["Father's Day"], keywords: ['father', 'dad', 'fatherhood'] }),
-  h({ id: 'independence-day', name: 'Independence Day', rule: fixed(7, 4), leadDays: 4, greeting: 'Happy Fourth of July', mood: 'American patriotism, fireworks and summer blockbusters', labels: ['Independence Day', '4th of July', 'Fourth of July'], keywords: ['independence', 'fourth of july', 'america', 'american', 'patriot', 'fireworks', 'president'] }),
-  h({ id: 'labor-day', name: 'Labor Day', rule: nth(9, 1, 1), greeting: 'Happy Labor Day', mood: 'working people, unions and end-of-summer fun', labels: ['Labor Day'], keywords: ['union', 'workers', 'strike', 'factory', 'working class', 'miners'] }),
-  h({ id: 'halloween', name: 'Halloween', rule: fixed(10, 31), leadDays: 30, greeting: 'Happy Halloween', mood: 'horror, monsters, haunted houses and spooky fun', labels: ['Halloween'], genres: ['Horror'], keywords: ['halloween', 'haunted', 'ghost', 'witch', 'vampire', 'zombie', 'monster', 'trick or treat'] }),
-  h({ id: 'veterans-day', name: 'Veterans Day', rule: fixed(11, 11), greeting: 'Happy Veterans Day', mood: 'war films and stories honoring veterans', labels: ['Veterans Day'], genres: ['War'], keywords: ['veteran', 'soldier', 'military', 'world war', 'vietnam', 'marine'] }),
-  h({ id: 'thanksgiving', name: 'Thanksgiving', rule: nth(11, 4, 4), leadDays: 4, greeting: 'Happy Thanksgiving', mood: 'family gatherings, gratitude, road trips home and comfort films', labels: ['Thanksgiving'], keywords: ['thanksgiving', 'turkey', 'pilgrim', 'family reunion', 'going home'] }),
-  h({ id: 'christmas', name: 'Christmas', rule: fixed(12, 25), leadDays: 24, greeting: 'Merry Christmas', mood: 'Christmas films, festive, cozy, snow, Santa and holiday cheer', labels: ['Christmas', 'Holiday', 'Xmas'], keywords: ['christmas', 'xmas', 'santa', 'north pole', 'reindeer', 'elf', 'mistletoe', 'scrooge', 'grinch'] }),
-  h({ id: 'songkran', name: 'Songkran', enabled: false, rule: fixed(4, 13), days: 3, greeting: 'Happy Songkran', mood: 'Thai films, water, summer fun and new beginnings', labels: ['Songkran', 'Thai'], keywords: ['thailand', 'thai', 'bangkok', 'water festival'] }),
-  h({ id: 'loy-krathong', name: 'Loy Krathong', enabled: false, rule: { type: 'moon', phase: 'full', from: '10-31' }, greeting: 'Happy Loy Krathong', mood: 'Thai films, lanterns, rivers and romance', labels: ['Loy Krathong', 'Thai'], keywords: ['thailand', 'thai', 'lantern', 'river'] }),
-  h({ id: 'lunar-new-year', name: 'Lunar New Year', enabled: false, rule: { type: 'moon', phase: 'new', from: '01-21' }, days: 3, greeting: 'Happy Lunar New Year', mood: 'Chinese and Hong Kong films, martial arts, family and good fortune', labels: ['Lunar New Year', 'Chinese New Year'], genres: ['Martial Arts'], keywords: ['china', 'chinese', 'hong kong', 'kung fu', 'dragon', 'lunar new year'] }),
-];
+/** The built-in list (holiday-list.ts), tagged by country and religion. */
+export const DEFAULT_HOLIDAYS: Holiday[] = HOLIDAY_INPUTS.map((x) => HolidaySchema.parse(x));
 
 // ---- dates ----
 
@@ -108,6 +125,72 @@ export function easter(year: number): number {
   const month = Math.floor((hh + l - 7 * m + 114) / 31);
   const day = ((hh + l - 7 * m + 114) % 31) + 1;
   return local(year, month, day);
+}
+
+/** Orthodox Easter Sunday (Julian computus, as a Gregorian date). */
+export function orthodoxEaster(year: number): number {
+  const a = year % 4;
+  const b = year % 7;
+  const c = year % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31);
+  const day = ((d + e + 114) % 31) + 1;
+  // Julian to Gregorian: 13 days in 1900-2099.
+  const gap = Math.floor(year / 100) - Math.floor(year / 400) - 2;
+  return local(year, month, day + gap);
+}
+
+// ---- Hebrew calendar (after Reingold & Dershowitz, Calendrical Calculations) ----
+
+/** Days since 1 January of year 1 (proleptic Gregorian) for 1970-01-01. */
+const RD_UNIX = 719163;
+const HEBREW_EPOCH = -1373427; // R.D. of 1 Tishrei AM 1
+const hebrewLeap = (y: number) => (7 * y + 1) % 19 < 7;
+function hebrewElapsed(y: number): number {
+  const months = Math.floor((235 * y - 234) / 19);
+  const parts = 12084 + 13753 * months;
+  const day = 29 * months + Math.floor(parts / 25920);
+  return (3 * (day + 1)) % 7 < 3 ? day + 1 : day;
+}
+function hebrewDelay(y: number): number {
+  const ny0 = hebrewElapsed(y - 1);
+  const ny1 = hebrewElapsed(y);
+  const ny2 = hebrewElapsed(y + 1);
+  return ny2 - ny1 === 356 ? 2 : ny1 - ny0 === 382 ? 1 : 0;
+}
+const hebrewNewYear = (y: number) => HEBREW_EPOCH + hebrewElapsed(y) + hebrewDelay(y);
+function hebrewMonthDays(m: number, y: number): number {
+  const len = hebrewNewYear(y + 1) - hebrewNewYear(y);
+  if ([2, 4, 6, 10, 13].includes(m)) return 29;
+  if (m === 12 && !hebrewLeap(y)) return 29;
+  if (m === 8 && len % 10 !== 5) return 29; // short Cheshvan
+  if (m === 9 && len % 10 === 3) return 29; // short Kislev
+  return 30;
+}
+/** R.D. of a Hebrew date; month 1 = Nisan, 7 = Tishrei, 13 = Adar II. */
+function rdFromHebrew(y: number, m: number, d: number): number {
+  let rd = hebrewNewYear(y) + d - 1;
+  const last = hebrewLeap(y) ? 13 : 12;
+  if (m < 7) {
+    for (let mm = 7; mm <= last; mm++) rd += hebrewMonthDays(mm, y);
+    for (let mm = 1; mm < m; mm++) rd += hebrewMonthDays(mm, y);
+  } else {
+    for (let mm = 7; mm < m; mm++) rd += hebrewMonthDays(mm, y);
+  }
+  return rd;
+}
+
+// ---- Islamic arithmetic calendar ----
+
+const ISLAMIC_EPOCH = 227015; // R.D. of 1 Muharram AH 1 (civil)
+const rdFromHijri = (y: number, m: number, d: number) =>
+  d + 29 * (m - 1) + Math.floor((6 * m - 1) / 11) + (y - 1) * 354 + Math.floor((3 + 11 * y) / 30) + ISLAMIC_EPOCH - 1;
+
+/** Local midnight of the Gregorian day a R.D. number names. */
+function localFromRd(rd: number): number {
+  const u = new Date((rd - RD_UNIX) * DAY);
+  return local(u.getUTCFullYear(), u.getUTCMonth() + 1, u.getUTCDate());
 }
 
 // Mean new moon 2000-01-06 18:14 UTC and the mean synodic month, corrected by
@@ -141,36 +224,78 @@ export function moonOnOrAfter(from: number, phase: 'new' | 'full'): number {
   }
 }
 
-/** Local midnight of the holiday's (first) day in `year`, or null if it has none that year. */
-export function dayIn(rule: Rule, year: number): number | null {
+/** Local midnight of each (first) day of the holiday in `year`, in order (usually one). */
+export function daysIn(rule: Rule, year: number): number[] {
   switch (rule.type) {
     case 'fixed':
-      return local(year, rule.month, rule.day);
+      return [local(year, rule.month, rule.day)];
     case 'nth': {
       if (rule.n > 0) {
         const first = new Date(year, rule.month - 1, 1).getDay();
         const day = 1 + ((rule.weekday - first + 7) % 7) + (rule.n - 1) * 7;
-        return new Date(year, rule.month - 1, day).getMonth() === rule.month - 1 ? local(year, rule.month, day) : null;
+        return new Date(year, rule.month - 1, day).getMonth() === rule.month - 1 ? [local(year, rule.month, day)] : [];
       }
       const lastDate = new Date(year, rule.month, 0).getDate();
       const lastDow = new Date(year, rule.month - 1, lastDate).getDay();
-      return local(year, rule.month, lastDate - ((lastDow - rule.weekday + 7) % 7));
+      return [local(year, rule.month, lastDate - ((lastDow - rule.weekday + 7) % 7))];
+    }
+    case 'onOrBefore': {
+      const dow = new Date(year, rule.month - 1, rule.day).getDay();
+      return [local(year, rule.month, rule.day - ((dow - rule.weekday + 7) % 7))];
     }
     case 'easter': {
-      const e = new Date(easter(year));
-      return local(year, e.getMonth() + 1, e.getDate() + rule.offset);
+      const e = new Date(rule.calendar === 'orthodox' ? orthodoxEaster(year) : easter(year));
+      return [local(year, e.getMonth() + 1, e.getDate() + rule.offset)];
     }
     case 'moon': {
       const [m, d] = rule.from.split('-').map(Number) as [number, number];
-      return moonOnOrAfter(local(year, m, d), rule.phase);
+      const from = local(year, m, d);
+      const after = moonOnOrAfter(from, rule.phase);
+      if (rule.mode === 'after') return [after];
+      // The last one on or before `from`.
+      let before = after;
+      if (after !== from) {
+        before = moonOnOrAfter(from - 31 * DAY, rule.phase);
+        const later = moonOnOrAfter(before + DAY, rule.phase);
+        if (later < from) before = later;
+      }
+      if (rule.mode === 'before') return [before];
+      return [from - before < after - from ? before : after];
     }
-    case 'dates': {
-      const hit = rule.dates.find((s) => s.startsWith(`${year}-`));
-      if (!hit) return null;
-      const [y, m, d] = hit.split('-').map(Number) as [number, number, number];
-      return local(y, m, d);
+    case 'hebrew': {
+      // A Hebrew year runs Tishrei (autumn) to Elul, so try the two that overlap this year.
+      const out: number[] = [];
+      for (const hy of [year + 3760, year + 3761]) {
+        const month = rule.month === 12 && hebrewLeap(hy) ? 13 : rule.month;
+        const t = localFromRd(rdFromHebrew(hy, month, Math.min(rule.day, hebrewMonthDays(month, hy))));
+        if (new Date(t).getFullYear() === year) out.push(t);
+      }
+      return out.sort((a, b) => a - b);
     }
+    case 'hijri': {
+      // A Hijri year is 354/355 days, so a date can fall twice in one Gregorian year.
+      const out: number[] = [];
+      const guess = Math.floor(((year - 622) * 33) / 32);
+      for (let hy = guess - 1; hy <= guess + 2; hy++) {
+        const t = localFromRd(rdFromHijri(hy, rule.month, rule.day));
+        if (new Date(t).getFullYear() === year) out.push(t);
+      }
+      return out.sort((a, b) => a - b);
+    }
+    case 'dates':
+      return rule.dates
+        .filter((s) => s.startsWith(`${year}-`))
+        .map((s) => {
+          const [y, m, d] = s.split('-').map(Number) as [number, number, number];
+          return local(y, m, d);
+        })
+        .sort((a, b) => a - b);
   }
+}
+
+/** The first day of the holiday in `year`, or null if it has none that year. */
+export function dayIn(rule: Rule, year: number): number | null {
+  return daysIn(rule, year)[0] ?? null;
 }
 
 export type Occurrence = {
@@ -183,13 +308,19 @@ export type Occurrence = {
   leadStart: number;
 };
 
-function occurrence(holiday: Holiday, year: number): Occurrence | null {
-  const day = dayIn(holiday.rule, year);
-  if (day === null) return null;
-  const d = new Date(day);
-  const end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + holiday.days).getTime();
-  const leadStart = new Date(d.getFullYear(), d.getMonth(), d.getDate() - holiday.leadDays).getTime();
-  return { holiday, day, end, leadStart };
+/** The holiday's occurrences that start in `year` (after its shift). */
+function occurrences(holiday: Holiday, year: number): Occurrence[] {
+  return daysIn(holiday.rule, year).map((first) => {
+    const d = new Date(first);
+    const at = (days: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + holiday.shift + days).getTime();
+    return { holiday, day: at(0), end: at(holiday.days), leadStart: at(-holiday.leadDays) };
+  });
+}
+
+/** A holiday's next occurrence ending after `now`, switched on or not. */
+export function nextOccurrence(hol: Holiday, now: number): Occurrence | null {
+  const y = new Date(now).getFullYear();
+  return [y - 1, y, y + 1, y + 2].flatMap((year) => occurrences(hol, year)).find((x) => x.end > now) ?? null;
 }
 
 /** Occurrences of the enabled holidays ending after `now`, soonest end first. */
@@ -197,14 +328,9 @@ export function upcoming(holidays: Holiday[], now: number, count = 6): Occurrenc
   const y = new Date(now).getFullYear();
   const out: Occurrence[] = [];
   for (const hol of holidays) {
-    if (!hol.enabled) continue;
-    for (const year of [y - 1, y, y + 1, y + 2]) {
-      const o = occurrence(hol, year);
-      if (o && o.end > now) {
-        out.push(o);
-        break;
-      }
-    }
+    if (hol.enabled === false) continue;
+    const o = nextOccurrence(hol, now);
+    if (o) out.push(o);
   }
   return out.sort((a, b) => a.end - b.end || a.day - b.day).slice(0, count);
 }
@@ -227,7 +353,7 @@ export type HolidayNow = {
  * fill (too few matching titles), so it moves on to the one after.
  */
 export function holidayAt(holidays: Holiday[], now: number, opts: { gaps?: boolean; skip?: Set<string> } = {}): HolidayNow {
-  const all = upcoming(holidays, now, 50);
+  const all = upcoming(holidays, now, Infinity);
   const usable = all.filter((o) => !opts.skip?.has(o.holiday.id));
   const today = all.filter((o) => o.day <= now && now < o.end);
   let current: Occurrence | null = null;
@@ -241,10 +367,9 @@ export function holidayAt(holidays: Holiday[], now: number, opts: { gaps?: boole
       // When the enabled holiday before it ended.
       const y = new Date(now).getFullYear();
       for (const hol of holidays) {
-        if (!hol.enabled || opts.skip?.has(hol.id)) continue;
-        for (const year of [y - 1, y]) {
-          const o = occurrence(hol, year);
-          if (o && o.end <= now && (since === null || o.end > since)) since = o.end;
+        if (hol.enabled === false || opts.skip?.has(hol.id)) continue;
+        for (const o of [y - 1, y].flatMap((year) => occurrences(hol, year))) {
+          if (o.end <= now && (since === null || o.end > since)) since = o.end;
         }
       }
     }
@@ -284,55 +409,113 @@ export function holidayScore(f: Titled, hol: Holiday): number {
 
 // ---- storage ----
 
-const FileSchema = z.object({ holidays: z.array(HolidaySchema) });
+export const PicksSchema = z.object({
+  /** Country codes from COUNTRIES. */
+  countries: z.array(z.string()).default(['US']),
+  /** Religions or traditions from FAITHS. */
+  faiths: z.array(z.string()).default(['christian']),
+});
+export type Picks = z.infer<typeof PicksSchema>;
+
+const FileSchema = z.object({ picks: PicksSchema.optional(), holidays: z.array(z.unknown()).default([]) });
+
+/** Whether a holiday is on for these picks, and why (for the page). */
+export function activeFor(hol: Holiday, picks: Picks): { enabled: boolean; why: string } {
+  if (hol.enabled !== undefined) return { enabled: hol.enabled, why: hol.enabled ? 'switched on by you' : 'switched off by you' };
+  if (hol.countries.includes('*')) return { enabled: true, why: 'everywhere' };
+  const c = hol.countries.find((x) => picks.countries.includes(x));
+  if (c) return { enabled: true, why: COUNTRIES[c] ?? c };
+  const f = hol.faiths.find((x) => picks.faiths.includes(x));
+  if (f) return { enabled: true, why: FAITHS[f] ?? f };
+  return { enabled: false, why: '' };
+}
 
 /**
- * holidays.json beside the clips. Holidays not in the file come from the
- * built-in list, so new built-ins appear after an upgrade; an edited built-in
- * keeps the user's version.
+ * holidays.json beside the clips: the countries and religions picked, and the
+ * user's edits. Holidays not in the file come from the built-in list, so new
+ * built-ins appear after an upgrade; an edited built-in keeps the user's
+ * version. Which holidays are on follows the picks unless a holiday was
+ * switched on or off by hand.
  */
 export class HolidayStore {
-  private saved: Holiday[] = [];
+  private savedList: Holiday[] = [];
+  picks: Picks = PicksSchema.parse({});
   constructor(readonly file: string) {}
 
   async load(): Promise<void> {
+    let raw: unknown;
     try {
-      const parsed = FileSchema.safeParse(JSON.parse(await readFile(this.file, 'utf8')));
-      if (parsed.success) this.saved = parsed.data.holidays;
-      else console.warn(`[holidays] ${this.file} is not valid, using the built-in list: ${parsed.error.issues[0]?.message}`);
+      raw = JSON.parse(await readFile(this.file, 'utf8'));
     } catch {
-      // First run.
+      return; // First run.
+    }
+    const parsed = FileSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.warn(`[holidays] ${this.file} is not valid, using the built-in list: ${parsed.error.issues[0]?.message}`);
+      return;
+    }
+    if (parsed.data.picks) this.picks = parsed.data.picks;
+    this.savedList = [];
+    for (const item of parsed.data.holidays) {
+      const base = DEFAULT_HOLIDAYS.find((d) => d.id === (item as { id?: string })?.id);
+      // Files from before countries/religions: fill the new fields from the built-in,
+      // and drop the old always-written enabled: true so the picks decide.
+      const merged = base ? { countries: base.countries, faiths: base.faiths, ...(item as object) } : item;
+      if (!parsed.data.picks && (merged as { enabled?: boolean }).enabled === true) delete (merged as { enabled?: boolean }).enabled;
+      const h = HolidaySchema.safeParse(merged);
+      if (h.success) this.savedList.push(h.data);
+      else console.warn(`[holidays] skipping a saved holiday: ${h.error.issues[0]?.message}`);
     }
   }
 
-  all(): Holiday[] {
-    const mine = new Map(this.saved.map((x) => [x.id, x]));
+  /** Every holiday, built-in and custom, with `enabled` worked out from the picks. */
+  all(): ActiveHoliday[] {
+    const mine = new Map(this.savedList.map((x) => [x.id, x]));
     const builtIn = DEFAULT_HOLIDAYS.map((d) => mine.get(d.id) ?? d);
-    const custom = this.saved.filter((x) => !DEFAULT_HOLIDAYS.some((d) => d.id === x.id));
-    return [...builtIn, ...custom];
+    const custom = this.savedList.filter((x) => !DEFAULT_HOLIDAYS.some((d) => d.id === x.id));
+    return [...builtIn, ...custom].map((hol) => ({ ...hol, ...activeFor(hol, this.picks) }));
   }
 
   isBuiltIn(id: string): boolean {
     return DEFAULT_HOLIDAYS.some((d) => d.id === id);
   }
 
+  isEdited(id: string): boolean {
+    return this.savedList.some((x) => x.id === id);
+  }
+
+  /** The user's saved version of a holiday, if any. */
+  saved(id: string): Holiday | undefined {
+    return this.savedList.find((x) => x.id === id);
+  }
+
+  async setPicks(input: unknown): Promise<Picks> {
+    const picks = PicksSchema.parse(input);
+    this.picks = {
+      countries: picks.countries.filter((c) => c in COUNTRIES),
+      faiths: picks.faiths.filter((f) => f in FAITHS),
+    };
+    await this.save();
+    return this.picks;
+  }
+
   async put(input: unknown): Promise<Holiday> {
     const hol = HolidaySchema.parse(input);
-    this.saved = [...this.saved.filter((x) => x.id !== hol.id), hol];
+    this.savedList = [...this.savedList.filter((x) => x.id !== hol.id), hol];
     await this.save();
     return hol;
   }
 
   /** Deletes a custom holiday, or puts a built-in back to its default. */
   async remove(id: string): Promise<void> {
-    this.saved = this.saved.filter((x) => x.id !== id);
+    this.savedList = this.savedList.filter((x) => x.id !== id);
     await this.save();
   }
 
   private async save(): Promise<void> {
     await mkdir(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    await writeFile(tmp, JSON.stringify({ holidays: this.saved }, null, 2));
+    await writeFile(tmp, JSON.stringify({ picks: this.picks, holidays: this.savedList }, null, 2));
     await rename(tmp, this.file);
   }
 }
