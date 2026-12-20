@@ -1,12 +1,12 @@
 # Personal TV station: Tunarr plays your media as live channels, the AI host
 # makes station IDs, promos and fake commercials for the breaks.
 #
-#   cp .env.example .env   # then edit TZ, TUNARR_URL and the AI settings
+#   cp .env.example .env   # then edit TZ and MEDIA_DIR; the rest is in the setup wizard
 #   docker compose up -d                       # Tunarr already running elsewhere (e.g. Unraid app)
 #   docker compose --profile tunarr up -d      # or run Tunarr from this file too
 #
 # Tunarr web UI, guide and in-browser player: http://<this-machine>:8000
-# AI programmer (channel moods):              http://<this-machine>:8090/
+# AI host (setup wizard, programmer):         http://<this-machine>:8090/
 # AI host status:                             http://<this-machine>:8090/status
 
 services:
@@ -29,6 +29,10 @@ services:
       - ${MEDIA_DIR:-./media}:/media:ro
       # The AI host's clips, read-only for Tunarr.
       - ${CLIPS_HOST_DIR:-./data/clips}:/clips:ro
+    # Transcode folder in RAM: set Tunarr's Settings → FFmpeg → Transcode Path
+    # to /transcode. mode=1777 lets Tunarr's user write to it after restarts.
+    tmpfs:
+      - /transcode:size=4G,mode=1777
     # Uncomment for Intel/AMD hardware transcoding (Quick Sync / VAAPI):
     # devices:
     #   - /dev/dri:/dev/dri

@@ -14,27 +14,113 @@ The AI host is modeled on [SUB/WAVE](https://github.com/perminder-klair/subwave)
                       └── reads Tunarr's guide for promos
 ```
 
-## Quick start
+## Install
+
+You need three things on your network:
+
+1. **A media server** with your movies and shows: Plex (Plex Pass is needed for Live TV) or Jellyfin.
+2. **[Tunarr](https://github.com/chrisbenincasa/tunarr)**, which turns that library into live channels with a guide.
+3. **The Personal TV AI host** from this repo (port 8090). It programs the channels and makes the breaks.
+
+The AI host comes in two images with the same features. Pick by voice:
+
+| Image | Tag | Voices built in | Pick it if |
+| --- | --- | --- | --- |
+| Lite | `:latest` | Piper (plain) | You already run Sub/Wave or a Kokoro-FastAPI server, or voices don't matter much |
+| All-in-one | `:aio` | Kokoro (natural) and Piper | You want good voices with nothing else to install (about 300 MB larger) |
+
+### Unraid
+
+1. **Install Tunarr** from Community Apps.
+   - Map your media share **read-only at the same container path Plex uses** (for example `/mnt/user/media` → `/media`), so Tunarr reads files straight off the array.
+   - Add a path for the clips: container `/clips`, host `/mnt/user/appdata/personal-tv/clips`, access **Read Only**.
+   - Give Tunarr a RAM transcode folder. In **Extra Parameters** (Advanced View) add
+     `--mount type=tmpfs,destination=/transcode,tmpfs-size=4G,tmpfs-mode=1777`
+     and later, in Tunarr, set **Settings → FFmpeg → Transcode Path** to `/transcode`. Keep `tmpfs-mode=1777`: without it the folder comes back owned by root after a restart and **every channel stops playing** (`EACCES` in Tunarr's log). This also keeps streaming from hammering your cache drive.
+   - Intel or AMD GPU: pass `/dev/dri` as a device. NVIDIA: the Nvidia Driver plugin and the template's GPU variables.
+   - If port 8000 is taken, map a different host port (say 8010). Containers on the same custom network still use 8000.
+2. **Install the AI host:** search Community Apps for **Personal TV AI host** (lite) or **Personal TV AI host AIO**. Until the listing is live, copy [unraid/personal-tv-ai-host.xml](unraid/personal-tv-ai-host.xml) or [unraid/personal-tv-ai-host-aio.xml](unraid/personal-tv-ai-host-aio.xml) to the flash drive at `config/plugins/dockerMan/templates-user/my-personal-tv-ai-host.xml` (over SMB: `\\<server>\flash\config\plugins\dockerMan\templates-user\`), then Docker → **Add Container** → pick it.
+   The only fields you need are the port (8090) and the clips folder (`/mnt/user/appdata/personal-tv/clips`, the same host folder Tunarr has). Everything else is set in the setup wizard. Tip: put both containers on the same custom Docker network (Network Type: your custom network) so the AI host can reach Tunarr by name.
+3. **Open the WebUI** (`http://<unraid-ip>:8090`). The setup wizard opens. See [First-run setup](#first-run-setup).
+
+### Docker Compose (any Linux box or NAS)
 
 ```bash
 git clone https://github.com/SpeedRacer19/personal-tv && cd personal-tv
-cp .env.example .env        # set TZ, MEDIA_DIR, station name, AI settings
+cp .env.example .env              # set TZ and MEDIA_DIR; the rest can wait for the wizard
 docker compose --profile tunarr up -d --build    # AI host + Tunarr
 ```
 
-Already running Tunarr somewhere else (for example the Unraid app)? Leave off `--profile tunarr`, set `TUNARR_URL`, `CLIPS_HOST_DIR` and `TUNARR_CLIPS_PATH` in `.env`, and give Tunarr the same clips folder. See [Unraid](#unraid) below.
+- Already running Tunarr elsewhere? Leave off `--profile tunarr`, and make sure that Tunarr mounts the same clips folder (`CLIPS_HOST_DIR`, default `./data/clips`) read-only, at the path you'll enter as "Clips folder inside Tunarr" (default `/clips`).
+- The compose file's Tunarr has a RAM transcode folder at `/transcode` (`mode=1777`); set Tunarr's **Settings → FFmpeg → Transcode Path** to `/transcode` to use it.
+- Want a local AI model too? `docker compose --profile ollama up -d`, then `docker compose exec ollama ollama pull llama3.2`.
+- `INSTALL_KOKORO=true` in `.env` builds the all-in-one image with Kokoro voices.
 
-- Tunarr: `http://<server>:8000`
-- AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
-- Clip gallery: `http://<server>:8090/clips`, to watch (or delete) every clip the host has made
-- Clip styles: `http://<server>:8090/styles`, to choose and edit what kinds of fake commercials, station IDs and promos get made
-- System page: `http://<server>:8090/system`, a readable view of the status with a **Make clips now** button
+Then open `http://<server>:8090`. Tunarr is at `http://<server>:8000`.
 
-With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
+## First-run setup
+
+The first time you open the AI host's web page it starts a short wizard (also under **Setup** in the sidebar at any time):
+
+1. **Station.** Name, tagline, announcer, time zone, and how the announcer talks.
+2. **Tunarr.** Two addresses, because containers and TVs see the network differently:
+   - *Tunarr address from this container*: `http://Tunarr:8000` on a shared custom network, otherwise `http://SERVER-IP:PORT`.
+   - *Tunarr address your TVs use*: the LAN address you open Tunarr with, like `http://192.168.1.10:8010`. Logos and the guide links use it.
+   - **Test connection** shows Tunarr's version, its channels and media sources, or says what's wrong (name doesn't resolve, wrong port, login needed).
+3. **Watching.** Step-by-step instructions for Plex, Jellyfin or a plain web link, filled in with your real addresses. Optionally your Plex address and token, for the [health check](#health-check).
+4. **Voice.** Kokoro (all-in-one image), Piper, a Sub/Wave station or an OpenAI-compatible speech server. **Play a sample** speaks a station ID with exactly that engine.
+5. **AI writer.** None (built-in scripts), Ollama, OpenAI or any OpenAI-compatible server (LM Studio, LocalAI, vLLM...), or Anthropic. **Test the writer** asks for one line, and token limits for paid APIs are set here too.
+6. **Finish.** Save, and the service restarts itself in a few seconds with the new settings. Then run the health check and program your first channel.
+
+What the wizard saves goes to `settings.json` in the clips folder (readable by the container only, since it can hold API keys) and wins over the container's environment variables. Only the values you changed are saved, so later edits to the Unraid template or `.env` still apply to everything else. **Skip setup** keeps the container settings; **Use container settings only** on the last step forgets everything saved in the wizard.
+
+### Health check
+
+The **System** page runs a health check (`/system#health`) for the problems that most often take a station off the air, such as a transcode folder Tunarr can't write to or Plex losing track of the Tunarr tuner, and says how to fix each one.
+
+## Tunarr setup
+
+1. **Add your media.** In Tunarr open **Settings → Media Sources** and add your Plex or Jellyfin server. Use its LAN address (`http://192.168.1.10:32400`); a public hostname may not resolve inside the container.
+2. **Create channels**, with **Channels → New** or the auto-create presets. Then give each a mood in the AI host's **Programmer** page, or schedule it by hand in Tunarr.
+3. **Breaks.** The AI host registers its clips in Tunarr itself (a local source called **AI Host Clips** and three filler lists). Don't add the clip folders by hand. In a channel's **Filler** (or Flex) settings, add the **AI Host** filler lists. For hand-built time-slot schedules:
+   - **Head** or **Pre**: station IDs before shows.
+   - **Mid**: commercial breaks inside shows. Set the interval (for example every 15 minutes) and a break length (1–2 minutes). This is where you keep commercials *limited*.
+   - **Post** or **Fallback**: promos and leftover time.
+   Tunarr picks filler as the channel plays, so new clips join the rotation without rebuilding schedules.
+4. **Metadata timing.** Tunarr syncs Plex libraries every 6 hours by default. After Kometa adds labels or collections, run a library sync in Tunarr (or wait).
+
+## Watch it
+
+**Plex (Live TV & DVR, needs Plex Pass)**
+1. Plex → **Settings → Live TV & DVR → Set up Plex DVR**.
+2. Plex won't find Tunarr on its own. Choose **"Don't see your HDHomeRun device? Enter its network address manually"** and type your server's `IP:PORT` for Tunarr (for example `192.168.1.10:8000`). Use the IP, not `localhost` or a container name.
+3. For the guide pick **XMLTV** and enter `http://<server-ip>:<port>/api/xmltv.xml`.
+4. **The Plex Windows desktop app can't play Tunarr Live TV** ([tunarr#718](https://github.com/chrisbenincasa/tunarr/issues/718)). Use Plex Web in a browser on a PC; TV and mobile apps work.
+5. If you change Tunarr's address or port later, **remove the DVR in Plex and add it again**: Plex caches the stream addresses.
+6. A movie that won't start (Tunarr logs "No media streams passed for version") has no stream info in Plex yet: run **Analyze** on it in Plex, then rescan the library in Tunarr.
+
+**Jellyfin.** Dashboard → Live TV → Tuner Devices → add an **M3U Tuner** with `http://<server-ip>:<port>/api/channels.m3u` (an HDHomeRun tuner at `http://<server-ip>:<port>` also works), then add an **XMLTV** guide provider with `http://<server-ip>:<port>/api/xmltv.xml`. Jellyfin has had less testing here than Plex.
+
+**Plain web link.** Open `http://<server-ip>:<port>/web/guide` and play any channel in the browser. IPTV players (VLC, TiviMate...) can use `http://<server-ip>:<port>/api/channels.m3u` with the XMLTV guide above.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Every channel stopped after a Tunarr restart, `EACCES` / `mkdir` errors | The tmpfs transcode folder came back owned by root. Add `tmpfs-mode=1777` to the `--mount` in Extra Parameters (quick fix until then: `docker exec -u 0 Tunarr chmod 1777 /transcode`). |
+| Plex shows channels but they won't play | Plex Windows app (use Plex Web), or Plex is using an old Tunarr address (remove and re-add the DVR). |
+| Setup's Tunarr test says the name doesn't resolve | The two containers aren't on the same custom network. Use `http://SERVER-IP:PORT` instead of the container name. |
+| Connection refused to Tunarr | Inside a shared network use Tunarr's own port (8000), not the host port you mapped. |
+| Logos don't show on the TV | "Tunarr address your TVs use" must be a LAN IP or hostname, not `http://Tunarr:8000`. Then Plex → Live TV & DVR → Refresh Guide. |
+| Clips never appear in Tunarr | Tunarr must mount the same host clips folder, and "Clips folder inside Tunarr" must be its path there. |
+
+## What the AI host makes
+
+With the defaults (no AI writer, Piper voice) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
 
 | Filler list | What's in it | Length |
 | --- | --- | --- |
-| AI Host · Station IDs | "You're watching Jaeger Picture Show" idents | 5–12 s |
+| AI Host · Station IDs | "You're watching Personal TV" idents | 5–12 s |
 | AI Host · Promos | "Tonight at 8:00 PM on channel 5: Heat" | 8–20 s |
 | AI Host · Fake Commercials | Invented products from invented brands | up to `MAX_COMMERCIAL_SECONDS` (30 s) |
 
@@ -59,62 +145,6 @@ The **Clip styles** page (`/styles`) decides what the host makes. Each style is 
 
 The writer is told to start from something true (a real annoyance or a real ad cliche), add one absurd twist, play it completely straight in the genre's own voice, and be specific rather than random, so the ads are silly enough not to be believed but close enough to the real thing to be funny. Edits are saved in `clip-styles.json` in the clips folder. With no LLM, each built-in style has its own set of written ads.
 - Music sits under the voice and ducks while the host speaks. If an OpenAI-compatible voice fails (bad or missing key), the built-in Piper voice takes over, so clips are never silent.
-
-## Unraid
-
-Install Tunarr from Community Apps, then run only the AI host from this repo.
-
-**1. One shared clips folder.** The AI host writes clips to a host folder, and Tunarr must read the same folder. Use:
-
-| | Host path | Container path |
-| --- | --- | --- |
-| AI host (writes) | `/mnt/user/appdata/personal-tv/clips` | `/clips` |
-| Tunarr (reads) | `/mnt/user/appdata/personal-tv/clips` | `/clips` |
-
-In the Tunarr app template, choose **Add another Path, Port, Variable, Label or Device** → Path, with container path `/clips`, host path `/mnt/user/appdata/personal-tv/clips`, access mode Read Only. The AI host creates the `station-ids`, `commercials` and `promos` subfolders and registers them in Tunarr itself. Don't add them as a Tunarr source by hand.
-
-**2. The rest of the Tunarr template:**
-- Config/appdata: the template's default (`/mnt/user/appdata/tunarr` → `/config/tunarr`) is fine.
-- Media: map your media share **read-only at the same container path your Plex container uses** (for example `/mnt/user/media` → `/media` if Plex sees `/media`). Tunarr then reads files straight off the array instead of streaming them through Plex, which Tunarr recommends for performance. If the paths can't match, add a path replacement on the Plex source in Tunarr.
-- Hardware transcoding: Intel iGPU, pass `/dev/dri` as a device. NVIDIA, use the Nvidia Driver plugin and the template's GPU variables (`--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES`). Then pick the matching transcode profile in Tunarr.
-- `TZ` set to your time zone. Keep the template's PUID/PGID (99/100 on Unraid): Tunarr only needs to read the clips.
-- Port 8000.
-
-**3. Run the AI host from the Unraid template (easiest).** GitHub Actions publishes the image to `ghcr.io/speedracer19/personal-tv-ai-host` on every merge to `main`. Copy [unraid/personal-tv-ai-host.xml](unraid/personal-tv-ai-host.xml) to the flash drive as `config/plugins/dockerMan/templates-user/my-personal-tv-ai-host.xml` (over SMB: `\\<server>\flash\config\plugins\dockerMan\templates-user\`). Then Docker → **Add Container** → Template → **personal-tv-ai-host**, check the fields, and Apply. The defaults assume Tunarr is the container `Tunarr` on the same custom network (`http://Tunarr:8000`). The image is private while the repo is: either set the package to public under GitHub → Packages → personal-tv-ai-host → Package settings, or run `docker login ghcr.io -u <github-user>` on Unraid with a token that has `read:packages`.
-
-**Or run it with Compose.** With the Docker Compose Manager plugin (or from the terminal), use this repo with a `.env` like:
-
-```env
-TZ=Asia/Bangkok
-TUNARR_URL=http://192.168.1.10:8000      # your Unraid server's IP
-CLIPS_HOST_DIR=/mnt/user/appdata/personal-tv/clips
-TUNARR_CLIPS_PATH=/clips                 # Tunarr's container path from step 1
-```
-
-and start it with `docker compose up -d --build` (no `--profile tunarr`). Check `http://<unraid-ip>:8090/status`: after the first pass, `lastPass.tunarr.synced` should be `true` and Tunarr should list the three **AI Host** filler lists.
-
-**4. Plex Live TV.** Needs Plex Pass. In Plex, set up a tuner and enter `http://<unraid-ip>:8000` by hand (automatic discovery doesn't reach a bridge-network container), then the XMLTV guide `http://<unraid-ip>:8000/api/xmltv.xml`.
-
-**5. Metadata timing.** Tunarr syncs Plex libraries every 6 hours by default. After Kometa adds labels or collections, run a library sync in Tunarr (or wait), and the next schedule generation picks them up.
-
-## Set up the channels in Tunarr
-
-1. **Add your media.** In Tunarr, open **Sources** and add your Plex server (and Jellyfin if you use it). For files straight off the NAS, add a local source pointing at `/media/...`.
-2. **Create channels.** Use **Channels → New**, or the auto-create presets (movie channel, binge channel, genre channel, decade channel and more).
-3. **Use the filler lists for breaks.** Open a channel's schedule in the **Time Slots** or **Slot Editor** and add the AI Host filler lists to slots:
-   - **Head** or **Pre**: station IDs before shows.
-   - **Mid**: commercial breaks inside shows. Set the break interval (for example every 15 minutes) and a break length range (for example 1–2 minutes). This is where you keep commercials *limited*.
-   - **Post** or **Fallback**: promos and leftover time before the next slot.
-   Breaks only use a slot's spare time, so shows still start on the hour. For simple channels, the **Flex** tab uses filler to pad gaps.
-4. Tunarr picks filler as the channel plays, weighted and with a cooldown, so new clips join the rotation without rebuilding schedules.
-
-## Watch it
-
-**Plex (Live TV & DVR):** Plex → Settings → Live TV & DVR → Set Up Plex Tuner. If Tunarr isn't found automatically, enter `http://<server>:8000` by hand. When asked for a guide, choose XMLTV and use `http://<server>:8000/api/xmltv.xml`. Plex Pass is required for Live TV. Automatic discovery needs Tunarr on the host network (`network_mode: host`); entering the address by hand works with the default compose file. Tunarr notes that the Plex Windows desktop app has trouble with its streams ([tunarr#718](https://github.com/chrisbenincasa/tunarr/issues/718)); use the Plex web app there.
-
-**Jellyfin:** Dashboard → Live TV → add a tuner of type HDHomeRun at `http://<server>:8000`, then add an XMLTV guide provider at `http://<server>:8000/api/xmltv.xml`.
-
-**Plain web link:** open `http://<server>:8000` and use Tunarr's guide to watch any channel in the browser. Any IPTV player can use `http://<server>:8000/api/channels.m3u`.
 
 ## Ratings and themes (kids, horror, holiday...)
 
@@ -162,7 +192,7 @@ Tick **Holiday channel** on a channel and it plays whatever holiday is current, 
 - **Thin holidays are skipped.** A holiday with fewer matching titles than the channel's minimum (3 by default) is skipped, and the channel plays the next one instead. The page says which holiday is playing, how many titles match, what comes next, and what was skipped.
 - **Switching over.** The channel rebuilds within a few minutes of a holiday changing, whatever its rebuild schedule.
 - **Rest between holidays (optional, off by default).** Holidays then play only in their lead-in window (Christmas from December 1, Halloween from October 1, 3 days for most), and the channel's mood plays in between.
-- **Greetings.** On a holiday's own day the host opens each intro with its greeting (*"Happy Veterans Day from Jaeger Picture Show!"*), and the station makes a few extra station IDs with the greeting for every channel (`HOLIDAY_STATION_IDS`, 2 by default, 0 = off). They're deleted when the day ends.
+- **Greetings.** On a holiday's own day the host opens each intro with its greeting (*"Happy Veterans Day from Personal TV!"*), and the station makes a few extra station IDs with the greeting for every channel (`HOLIDAY_STATION_IDS`, 2 by default, 0 = off). They're deleted when the day ends.
 - The list is saved in `holidays.json` in the clips folder.
 
 ## Channel logos
@@ -195,11 +225,11 @@ For a sense of scale, a clip script is roughly 400 to 900 tokens and a lineup pi
 
 ## Settings
 
-All settings are environment variables in `.env`; [.env.example](.env.example) documents each one. The main ones:
+The everyday settings live in the [setup wizard](#first-run-setup). Everything is also an environment variable (`.env`, or the Unraid template); [.env.example](.env.example) documents each one, and what the wizard saves wins. The main ones:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `STATION_NAME`, `STATION_TAGLINE` | Jaeger Picture Show | Shown and spoken in every clip |
+| `STATION_NAME`, `STATION_TAGLINE` | Personal TV | Shown and spoken in every clip |
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
 | `LLM_DAILY_TOKEN_LIMIT` / `LLM_MONTHLY_TOKEN_LIMIT` / `LLM_MAX_OUTPUT_TOKENS` | 0 / 0 / 0 | Token limits (0 = none); also set on the System page, which wins. See [Token limits](#token-limits) |
@@ -226,7 +256,7 @@ The AI host comes in two images. Both have the same features and settings; they 
 | Lite | `:latest` (also `:lite`) | Piper | base | You already run Sub/Wave or a Kokoro-FastAPI server, or don't need good voices |
 | All-in-one | `:aio` | Kokoro and Piper | about 300 MB more | You want natural voices with nothing else to install |
 
-On Unraid, use [unraid/personal-tv-ai-host-aio.xml](unraid/personal-tv-ai-host-aio.xml) for the all-in-one image; it defaults to `TTS_ENGINE=kokoro`. Already on the lite template? Change **Repository** to `ghcr.io/speedracer19/personal-tv-ai-host:aio` and set **Voice engine** to `kokoro`. With compose, set `INSTALL_KOKORO=true` and `TTS_ENGINE=kokoro` in `.env`, then `docker compose build ai-host`.
+On Unraid, install **Personal TV AI host AIO** (or [unraid/personal-tv-ai-host-aio.xml](unraid/personal-tv-ai-host-aio.xml)); it defaults to `TTS_ENGINE=kokoro`. Already on the lite template? Change **Repository** to `ghcr.io/speedracer19/personal-tv-ai-host:aio`, then pick Kokoro on the wizard's Voice step. With compose, set `INSTALL_KOKORO=true` and `TTS_ENGINE=kokoro` in `.env`, then `docker compose build ai-host`.
 
 Kokoro (v1.0, int8, via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx), MIT; the model is Apache-2.0) runs on the CPU, no GPU needed. On a 4-core CPU it renders speech in 0.4 to 0.8 times its length (a 30-second ad takes roughly 12 to 25 seconds) and uses about 400 MB of RAM, only while speaking. Clips are made in the background, so this never holds up playback. It uses the same per-clip voices as the Sub/Wave option below, and `TTS_VOICES` changes them the same way (any of Kokoro's English voices, `af_*`/`am_*` American, `bf_*`/`bm_*` British). If Kokoro fails, or you set `kokoro` on the lite image, the clip is voiced by Piper and the log says why.
 
