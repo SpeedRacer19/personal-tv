@@ -32,11 +32,12 @@ export function galleryHtml(store: ClipStore, brand: Brand | string, timeZone: s
       .map((c) => {
         const src = `/clips/files/${c.file.split('/').map(encodeURIComponent).join('/')}`;
         const name = path.basename(c.file).replace(/\.mp4$/, '');
-        const meta = [`${c.seconds}s`, fmt.format(c.createdAt), c.expiresAt ? `airs until ${fmt.format(c.expiresAt)}` : '']
+        const meta = [c.style ?? '', `${c.seconds}s`, fmt.format(c.createdAt), c.expiresAt ? `airs until ${fmt.format(c.expiresAt)}` : '']
           .filter(Boolean)
           .join(' · ');
         return `<figure class="card clip"><video src="${escapeHtml(src)}" controls preload="metadata"></video>` +
-          `<figcaption class="cap"><div class="ttl">${escapeHtml(name)}</div><div class="meta">${escapeHtml(meta)}</div></figcaption></figure>`;
+          `<figcaption class="cap"><div class="ttl">${escapeHtml(name)}</div><div class="meta">${escapeHtml(meta)}</div>` +
+          `<button class="ghost del" data-file="${escapeHtml(c.file)}" title="Delete this clip; a new one is made in the next pass">Delete</button></figcaption></figure>`;
       })
       .join('');
     return `<h2 class="section-title">${icon(ICON[kind], 'i sm')}${TITLES[kind]} <span class="count">${clips.length}</span></h2>` +
@@ -48,9 +49,22 @@ export function galleryHtml(store: ClipStore, brand: Brand | string, timeZone: s
     active: 'clips',
     brand: b,
     actions: `<span class="status">${total} ${total === 1 ? 'clip' : 'clips'}</span>`,
-    body: sections.join('\n'),
+    body: `<p class="hint lead">Change what gets made on <a href="/styles">Clip styles</a>.</p>${sections.join('\n')}`,
+    script: DELETE_SCRIPT,
   });
 }
+
+const DELETE_SCRIPT = `<script>
+document.querySelectorAll('button.del').forEach((b) => {
+  let armed = false;
+  b.addEventListener('click', async () => {
+    if (!armed) { armed = true; b.textContent = 'Click again to delete'; setTimeout(() => { armed = false; b.textContent = 'Delete'; }, 4000); return; }
+    b.disabled = true;
+    const r = await fetch('/clips/files/' + b.dataset.file.split('/').map(encodeURIComponent).join('/'), { method: 'DELETE' });
+    if (r.ok) b.closest('figure').remove(); else { b.disabled = false; b.textContent = 'Failed'; }
+  });
+});
+</script>`;
 
 /** Handles /clips routes. Returns false for any other URL. */
 export async function handleGallery(
@@ -60,9 +74,31 @@ export async function handleGallery(
   clipsDir: string,
   brand: Brand | string,
   timeZone: string,
+  /** Called after a clip is deleted (index.ts re-syncs Tunarr). */
+  onChange?: () => void,
 ): Promise<boolean> {
-  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const url = new URL(req.url ?? '/', 'http://x');
+  if (req.method === 'DELETE' && url.pathname.startsWith('/clips/files/')) {
+    let rel = '';
+    try {
+      rel = decodeURIComponent(url.pathname.slice('/clips/files/'.length));
+    } catch {
+      /* bad escape */
+    }
+    const rec = store.all().find((r) => r.file === rel);
+    if (!rec) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{"error":"not found"}');
+      return true;
+    }
+    await store.remove(rec);
+    await store.save();
+    onChange?.();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+    return true;
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (url.pathname === '/clips' || url.pathname === '/clips/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(req.method === 'HEAD' ? undefined : galleryHtml(store, brand, timeZone));

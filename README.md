@@ -26,7 +26,8 @@ Already running Tunarr somewhere else (for example the Unraid app)? Leave off `-
 
 - Tunarr: `http://<server>:8000`
 - AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
-- Clip gallery: `http://<server>:8090/clips`, to watch every clip the host has made
+- Clip gallery: `http://<server>:8090/clips`, to watch (or delete) every clip the host has made
+- Clip styles: `http://<server>:8090/styles`, to choose and edit what kinds of fake commercials, station IDs and promos get made
 - System page: `http://<server>:8090/system`, a readable view of the status with a **Make clips now** button
 
 With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
@@ -43,7 +44,20 @@ What the clips look like (watch them all at `http://<server>:8090/clips`):
 
 - **Station IDs**: station name, tagline, a drifting backdrop of an upcoming title, and an "UP NEXT" ticker with times and channel numbers.
 - **Promos**: the title's poster slides in over its backdrop, with "COMING UP", the air time and a `CH 5 · ACTION MOVIES` bug.
-- **Fake commercials**: six formats, each with its own look and voice: infomercial (flashing price, fake phone number), luxury (serif, black and gold), retro 80s (neon grid), pharma (side effects race along the bottom), tech launch (minimal), and local business (fake address).
+- **Fake commercials**: one designed scene per line of the ad, each caption on screen while its line is spoken, with transitions, a voice and a music bed per look. Seven looks: 80s toy / cereal (chrome logo, laser grid, starbursts, VHS wobble), late-night infomercial (black-and-white "there has to be a better way", check marks, flashing price burst, CALL NOW bar), pharmaceutical (pastels, side effects crawl), luxury (black and gold, letterbox, film grain), tech launch (white, minimal), local business (rainbow WordArt, camcorder fuzz) and injury lawyer (navy and gold, giant phone number). Fonts are bundled, so they look the same on every server.
+
+### Clip styles
+
+The **Clip styles** page (`/styles`) decides what the host makes. Each style is a kind of clip with a writing brief, a look, a voice and how often it comes up. Built in: 80s toy commercial, sugary cereal, infomercial, pharmaceutical, luxury, tech launch, local business, injury lawyer and car dealership (off), plus two station ID tones and a promo tone. You can:
+
+- switch styles on and off and set how often each one airs,
+- rewrite a style's brief (the kind of ad, its era, its tropes and the joke) and give it ideas to riff on,
+- add your own styles (say, "90s phone hotline" or "monster truck rally") and pick a look and voice for them,
+- set house rules for every ad (for example "keep it PG") and the ad length,
+- press **Write a sample** to read a script, or **Make a test clip** to render one right away,
+- press **Replace all fake commercials now** to clear the old ones and make new ones in the current styles.
+
+The writer is told to start from something true (a real annoyance or a real ad cliche), add one absurd twist, play it completely straight in the genre's own voice, and be specific rather than random, so the ads are silly enough not to be believed but close enough to the real thing to be funny. Edits are saved in `clip-styles.json` in the clips folder. With no LLM, each built-in style has its own set of written ads.
 - Music sits under the voice and ducks while the host speaks. If an OpenAI-compatible voice fails (bad or missing key), the built-in Piper voice takes over, so clips are never silent.
 
 ## Unraid

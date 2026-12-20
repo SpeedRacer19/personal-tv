@@ -7,6 +7,7 @@
 //   GET  /llm-usage token usage and limits; POST to change the limits
 // `--once` runs a single pass and exits (handy for testing).
 // GET /clips is a preview gallery of the clips (see gallery.ts).
+// GET /styles edits the clip styles: kinds of fake ads, looks, voices (see styles-web.ts).
 // GET /logos sets channel logos in Tunarr (see logos/web.ts).
 // GET /system is a readable view of /status (see system.ts); /ui/* serves the
 // shared stylesheet, logo and fonts (see ui/shell.ts).
@@ -23,6 +24,7 @@ import { Station } from './station.js';
 import { Programmer } from './programmer/index.js';
 import { programmerRoutes } from './programmer/web.js';
 import { IntroMaker } from './programmer/intros.js';
+import { stylesRoutes } from './styles-web.js';
 import { LogoService } from './logos/index.js';
 import { logoRoutes } from './logos/web.js';
 
@@ -38,6 +40,7 @@ const tts = createTts(cfg.tts);
 const station = new Station(cfg, llm, tts);
 const programmer = new Programmer(cfg, llm, station.tunarr, undefined, Math.random, new IntroMaker(cfg, llm, tts, station.tunarr));
 const programmerHttp = programmerRoutes(programmer);
+const stylesHttp = stylesRoutes(station, cfg.station);
 const logos = new LogoService(cfg.clips.dir, station.tunarr, programmer, cfg.tunarr.publicUrl, cfg.tunarr.url);
 const logosHttp = logoRoutes(logos, cfg.station);
 
@@ -47,6 +50,7 @@ console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? c
 await station.store.load();
 await programmer.plans.load();
 await programmer.holidays.load();
+await station.styles.load();
 await logos.load();
 station.holidays = programmer.holidays;
 // Read the library in the background so the page has it when first opened.
@@ -86,13 +90,17 @@ function status() {
 const server = http.createServer(async (req, res) => {
   if (handleUi(req, res)) return;
   if (await programmerHttp(req, res)) return;
+  if (await stylesHttp(req, res)) return;
   if (await logosHttp(req, res)) return;
   const send = (code: number, body: unknown) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
   };
   if (req.url?.startsWith('/clips')) {
-    handleGallery(req, res, station.store, cfg.clips.dir, cfg.station, cfg.station.timezone).then(
+    const resync = () => {
+      if (cfg.tunarr.sync) void station.syncTunarr().catch((e) => console.warn(`[tunarr] ${(e as Error).message}`));
+    };
+    handleGallery(req, res, station.store, cfg.clips.dir, cfg.station, cfg.station.timezone, resync).then(
       (handled) => handled || send(404, { error: 'not found' }),
       (err) => send(500, { error: (err as Error).message }),
     );

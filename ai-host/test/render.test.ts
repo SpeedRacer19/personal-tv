@@ -7,6 +7,7 @@ import { clipSeconds, probeDuration, renderClip, run, wrap } from '../src/render
 import { loadConfig } from '../src/config.js';
 import { FAKE_PRODUCTS, templates } from '../src/scripts.js';
 import { makeBed } from '../src/music.js';
+import { builtInStyle } from '../src/clipstyles.js';
 
 test('clipSeconds keeps each kind within its limits', () => {
   assert.equal(clipSeconds('station-id', 0, 30), 7);
@@ -75,13 +76,51 @@ test('every ad format renders', async () => {
     cfg.clips.maxCommercialSeconds = 12;
     const seen = new Set<string>();
     for (const p of FAKE_PRODUCTS) {
-      if (seen.has(p.format)) continue;
-      seen.add(p.format);
-      const script = templates.commercial(cfg, FAKE_PRODUCTS.filter((x) => x !== p).map((x) => x.brand));
-      assert.equal(script.format, p.format);
-      await renderClip(cfg.clips, { script, stationName: 'T', voicePath: null, outPath: path.join(dir, `${p.format}.mp4`) });
+      const style = builtInStyle(p.styleId)!;
+      if (seen.has(style.look!)) continue;
+      seen.add(style.look!);
+      const script = templates.commercial(cfg, [], Math.random, style);
+      assert.ok(script.format, 'old renderer format');
+      await renderClip(cfg.clips, { script, stationName: 'T', voicePath: null, outPath: path.join(dir, `${style.look}.mp4`) });
     }
-    assert.equal(seen.size, 6);
+    assert.equal(seen.size, 7);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('sceneStarts follows the voice and keeps scenes long enough', async () => {
+  const { sceneStarts } = await import('../src/adrender.js');
+  const beats = [
+    { say: 'one two three four', caption: 'a' },
+    { say: 'five six seven eight', caption: 'b' },
+    { say: 'nine ten', caption: 'c' },
+  ];
+  assert.deepEqual(sceneStarts(beats, 10, 12), [0, 4.6, 8.6]);
+  const tight = sceneStarts(beats, 0, 4);
+  assert.equal(tight[0], 0);
+  assert.ok(tight.every((t, i) => i === 0 || t > tight[i - 1]!));
+});
+
+test('every designed ad look renders with its overlays and finish', async () => {
+  const { renderAd } = await import('../src/adrender.js');
+  const { DEFAULT_STYLES, LOOK_IDS } = await import('../src/clipstyles.js');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'render-looks-'));
+  try {
+    const cfg = loadConfig();
+    cfg.clips.width = 320;
+    cfg.clips.height = 180;
+    cfg.clips.maxCommercialSeconds = 12;
+    const voice = path.join(dir, 'v.wav');
+    await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=6', voice]);
+    for (const look of LOOK_IDS) {
+      const style = DEFAULT_STYLES.find((s) => s.look === look)!;
+      const script = templates.commercial(cfg, [], () => 0.2, style);
+      const out = path.join(dir, `${look}.mp4`);
+      const { seconds } = await renderAd(cfg.clips, { script, stationName: 'T', voicePath: voice, outPath: out });
+      const d = await probeDuration(out);
+      assert.ok(Math.abs(d - seconds) < 0.3, `${look}: duration ${d} vs ${seconds}`);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
