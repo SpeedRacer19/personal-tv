@@ -1,5 +1,8 @@
 // Text to speech. Engines (ElevenLabs is reachable through subwave with
 // SUBWAVE_ENGINE=elevenlabs, using the key saved in Sub/Wave):
+//   - kokoro: Kokoro bundled in the all-in-one image (:aio), run locally by
+//     kokoro/speak.py with kokoro-onnx. Same voices and per-clip picks as the
+//     Sub/Wave option, no Sub/Wave needed. Missing in the lite image.
 //   - piper: the built-in CPU voice baked into the image. The wrapper is
 //     adapted from Sub/Wave's controller/src/audio/piper.ts (MIT). Always the
 //     fallback, so a clip never goes out silent.
@@ -17,7 +20,7 @@
 // fake-ad style its own voice and pace. TTS_VOICES overrides any of them.
 
 import { spawn } from 'node:child_process';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from './config.js';
 import { retiredModelHint } from './llm.js';
@@ -124,6 +127,12 @@ export function splitForSpeech(text: string, max = 190): { text: string; pause: 
   return merged;
 }
 
+/** Pharma ads read their side effects at speed, like the real thing. */
+function chunkSpeed(role: string | undefined, text: string, speed: number): number {
+  const fast = role === 'pharma' && /side effects|may include|do not take|talk to your/i.test(text) ? 1.25 : 1;
+  return Math.round(speed * fast * 100) / 100;
+}
+
 export function createTts(cfg: Config['tts']): Tts {
   const overrides = parseVoiceMap(cfg.voices);
   const piper: Tts = { label: `piper (${path.basename(cfg.piperVoice)})`, speak: (t, o) => piperSpeak(cfg, t, o) };
@@ -153,6 +162,11 @@ export function createTts(cfg: Config['tts']): Tts {
   switch (cfg.engine) {
     case 'piper':
       return piper;
+
+    case 'kokoro': {
+      const kv = new KokoroVoice(cfg, overrides);
+      return withPiper('kokoro (built in)', (t, o, r) => kv.speak(t, o, r), 'TTS_VOICES');
+    }
 
     case 'subwave': {
       if (!cfg.subwaveUser || !cfg.subwavePassword) {
@@ -225,9 +239,8 @@ class SubwaveVoice {
     try {
       const parts: { file: string; pause: number }[] = [];
       for (const [i, chunk] of splitForSpeech(text).entries()) {
-        // Pharma ads read their side effects at speed, like the real thing.
-        const fast = role === 'pharma' && /side effects|may include|do not take|talk to your/i.test(chunk.text) ? 1.25 : 1;
-        parts.push({ file: await this.request(engine, pick.voice, pick.speed * fast, chunk.text, path.join(dir, String(i))), pause: chunk.pause });
+        const speed = chunkSpeed(role, chunk.text, pick.speed);
+        parts.push({ file: await this.request(engine, pick.voice, speed, chunk.text, path.join(dir, String(i))), pause: chunk.pause });
       }
       await joinWithPauses(parts, outPath);
       return outPath;
@@ -281,6 +294,74 @@ class SubwaveVoice {
     const file = `${stem}${ext}`;
     await writeFile(file, Buffer.from(await res.arrayBuffer()));
     return file;
+  }
+}
+
+/**
+ * Kokoro running inside this container (all-in-one image). Each clip spawns
+ * kokoro/speak.py once with all its sentences; the model loads in under a
+ * second and speaks at roughly half realtime on a 4-core CPU.
+ */
+class KokoroVoice {
+  private checked: Promise<void> | null = null;
+
+  constructor(
+    private cfg: Config['tts'],
+    private overrides: Record<string, VoicePick>,
+  ) {}
+
+  /** Fails once, clearly, when this image has no Kokoro (the lite image). */
+  private ready(): Promise<void> {
+    this.checked ??= Promise.all(
+      [this.cfg.kokoroPython, this.cfg.kokoroScript, this.cfg.kokoroModel, this.cfg.kokoroVoicesFile].map((f) =>
+        access(f).catch(() => {
+          throw new Error(`${f} not found. Kokoro is only in the all-in-one image (personal-tv-ai-host:aio); this looks like the lite image`);
+        }),
+      ),
+    ).then(() => undefined);
+    return this.checked;
+  }
+
+  /** The job sent to speak.py: one entry per sentence, with voice, speed and pause. */
+  plan(text: string, role?: string): { text: string; voice: string; speed: number; lang?: string; pause: number }[] {
+    const pick = pickVoice(role, this.overrides, KOKORO_VOICES, { voice: 'af_heart', speed: 1 });
+    // A TTS_VOICES entry for another engine (e.g. "promo=pocket-tts:alba") can't run here.
+    const voice = pick.engine && pick.engine !== 'kokoro' ? (KOKORO_VOICES[role ?? '']?.voice ?? 'af_heart') : pick.voice;
+    return splitForSpeech(text).map((c) => ({
+      text: c.text,
+      voice,
+      speed: chunkSpeed(role, c.text, pick.speed),
+      lang: kokoroLang(voice),
+      pause: c.pause,
+    }));
+  }
+
+  async speak(text: string, outPath: string, role?: string): Promise<string> {
+    if (!text.trim()) throw new Error('Empty TTS text');
+    await this.ready();
+    await mkdir(path.dirname(outPath), { recursive: true });
+    const job = JSON.stringify({ out: outPath, chunks: this.plan(text, role) });
+    await new Promise<void>((resolve, reject) => {
+      const proc = spawn(this.cfg.kokoroPython, ['-I', this.cfg.kokoroScript], {
+        env: { ...process.env, KOKORO_MODEL: this.cfg.kokoroModel, KOKORO_VOICES_FILE: this.cfg.kokoroVoicesFile },
+      });
+      let stderr = '';
+      const timer = setTimeout(() => proc.kill('SIGKILL'), 300_000);
+      proc.stderr.on('data', (d) => {
+        stderr += d.toString();
+      });
+      proc.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      proc.on('close', (code, signal) => {
+        clearTimeout(timer);
+        if (code === 0) return resolve();
+        reject(new Error(`Kokoro exited ${code ?? signal}: ${stderr.trim().slice(-400)}`));
+      });
+      proc.stdin.end(job);
+    });
+    return outPath;
   }
 }
 
@@ -351,4 +432,4 @@ async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string, pi
   return outPath;
 }
 
-export { SubwaveVoice };
+export { KokoroVoice, SubwaveVoice };
