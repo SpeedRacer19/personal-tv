@@ -10,6 +10,9 @@ import type { Llm } from './llm.js';
 import type { Tts } from './tts.js';
 import { ScriptWriter, type CardScript, type ClipKind } from './scripts.js';
 import { renderClip } from './render.js';
+import { renderAd } from './adrender.js';
+import { LOOK_ART } from './adart.js';
+import { ClipStyleStore, type ClipStyle } from './clipstyles.js';
 import { makeBed } from './music.js';
 import { ClipStore, slug } from './store.js';
 import { describeAirTime, promoCandidates, type PromoCandidate } from './promos.js';
@@ -20,18 +23,25 @@ type Upcoming = { title: string; start: number; channelNumber: number; programId
 
 export type PassResult = {
   startedAt: string;
-  made: { kind: ClipKind; file: string; seconds: number }[];
+  made: MadeClip[];
   pruned: number;
   failures: string[];
   tunarr: { synced: boolean; counts?: Record<ClipKind, number>; error?: string };
 };
 
-type Job = { kind: 'station-id'; holiday?: Occurrence } | { kind: 'commercial' } | { kind: 'promo'; subject: PromoCandidate };
+type Job = ({ kind: 'station-id'; holiday?: Occurrence } | { kind: 'commercial' } | { kind: 'promo'; subject: PromoCandidate }) & {
+  /** A set style (test clips); otherwise one is picked from the enabled styles. */
+  style?: ClipStyle;
+};
+
+export type MadeClip = { kind: ClipKind; file: string; seconds: number; style?: string };
 
 export class Station {
   readonly store: ClipStore;
   readonly writer: ScriptWriter;
   readonly tunarr: TunarrClient;
+  /** Clip styles (clip-styles.json, edited on the /styles page). */
+  readonly styles: ClipStyleStore;
   lastPass: PassResult | null = null;
   private upcoming: Upcoming[] = [];
   private running: Promise<PassResult> | null = null;
@@ -47,6 +57,7 @@ export class Station {
     this.store = new ClipStore(cfg.clips.dir);
     this.writer = new ScriptWriter(cfg, llm);
     this.tunarr = tunarr ?? new TunarrClient(cfg.tunarr);
+    this.styles = new ClipStyleStore(path.join(path.dirname(cfg.programmer.file), 'clip-styles.json'));
   }
 
   caps(): Record<ClipKind, number> {
@@ -174,7 +185,41 @@ export class Station {
     return { lines, pick };
   }
 
-  async make(job: Job): Promise<{ kind: ClipKind; file: string; seconds: number }> {
+  /**
+   * Makes one clip in a given style now (the "Make a test clip" button), then
+   * trims to the caps and syncs Tunarr in the background.
+   */
+  async makeTest(styleId: string): Promise<MadeClip> {
+    const style = this.styles.get(styleId);
+    if (!style) throw new Error(`No clip style "${styleId}"`);
+    if (style.kind === 'promo') throw new Error('Promos need an upcoming programme; they are made in the normal clip passes.');
+    const made = await this.make({ kind: style.kind, style } as Job);
+    void (async () => {
+      await this.store.prune(this.caps());
+      if (this.cfg.tunarr.sync) await this.syncTunarr();
+    })().catch((e) => console.warn(`[tunarr] ${(e as Error).message}`));
+    return made;
+  }
+
+  /** Writes (but doesn't voice or render) a script in a style, for the page's preview. */
+  async sampleScript(styleId: string): Promise<CardScript> {
+    const style = this.styles.get(styleId);
+    if (!style) throw new Error(`No clip style "${styleId}"`);
+    if (style.kind === 'commercial') return this.writer.commercial(this.store.recentBrands(), style, this.styles.settings());
+    if (style.kind === 'station-id') return this.writer.stationId(this.upNext().lines.map((l) => l.split(' · ')[0]!), '', style);
+    return this.writer.promo({ title: 'Your Favourite Film', when: 'Tonight at 8:00 PM', channelName: 'Movies', channelNumber: 1, summary: 'A stand-in title for this preview.' }, style);
+  }
+
+  /** Deletes every clip of `kind` and starts a pass to make new ones. Returns how many went. */
+  async replaceAll(kind: ClipKind): Promise<number> {
+    const doomed = this.store.ofKind(kind);
+    for (const r of doomed) await this.store.remove(r);
+    await this.store.save();
+    void this.pass().catch((e) => console.warn(`[station] pass after replace failed: ${(e as Error).message}`));
+    return doomed.length;
+  }
+
+  async make(job: Job): Promise<MadeClip> {
     const id = crypto.randomBytes(4).toString('hex');
     const voiceTmp = path.join(this.store.tmpDir, `${id}.wav`);
     const videoTmp = path.join(this.store.tmpDir, `${id}.mp4`);
@@ -188,15 +233,16 @@ export class Station {
     let poster: string | null = null;
     if (job.kind === 'station-id') {
       const { lines, pick } = this.upNext();
-      script = await this.writer.stationId(lines.map((l) => l.split(' · ')[0]!), job.holiday?.holiday.greeting);
+      const style = job.style ?? this.styles.pick('station-id');
+      script = await this.writer.stationId(lines.map((l) => l.split(' · ')[0]!), job.holiday?.holiday.greeting, style);
       if (lines.length) script.ticker = lines;
       if (art && pick?.programId) {
         backdrop = await this.tunarr.artwork(pick.programId, 'fanart', ['landscape', 'thumbnail'], backTmp);
       }
     } else if (job.kind === 'commercial') {
-      script = await this.writer.commercial(this.store.recentBrands());
+      script = await this.writer.commercial(this.store.recentBrands(), job.style ?? this.styles.pick('commercial'), this.styles.settings());
     } else {
-      script = await this.writer.promo(job.subject);
+      script = await this.writer.promo(job.subject, job.style ?? this.styles.pick('promo'));
       if (art && job.subject.programId) {
         [backdrop, poster] = await Promise.all([
           this.tunarr.artwork(job.subject.programId, 'fanart', ['landscape'], backTmp),
@@ -209,7 +255,7 @@ export class Station {
       let voice: string | null = null;
       try {
         // Voice per clip type: announcer for idents, trailer voice for promos, one per ad style.
-        const role = script.kind === 'commercial' ? script.format ?? 'commercial' : script.kind;
+        const role = script.voice || (script.kind === 'commercial' ? script.format ?? 'commercial' : script.kind);
         voice = await this.tts.speak(script.voiceover, voiceTmp, role);
       } catch (err) {
         // A clip with no voice is better than no clip.
@@ -218,12 +264,13 @@ export class Station {
       // The bed runs the whole clip; render.ts trims it to the final length.
       let bed: string | null = null;
       try {
-        await makeBed(script.kind, 32, bedTmp, this.cfg.clips.musicDir);
+        const mood = script.kind === 'commercial' && script.look ? LOOK_ART[script.look].music : undefined;
+        await makeBed(script.kind, Math.max(32, this.cfg.clips.maxCommercialSeconds + 2), bedTmp, this.cfg.clips.musicDir, Math.random, mood);
         bed = bedTmp;
       } catch (err) {
         console.warn(`[music] no bed for this clip: ${(err as Error).message.slice(0, 200)}`);
       }
-      const { seconds } = await renderClip(this.cfg.clips, {
+      const input = {
         script,
         stationName: this.cfg.station.name,
         voicePath: voice,
@@ -231,7 +278,19 @@ export class Station {
         backdropPath: backdrop,
         posterPath: poster,
         outPath: videoTmp,
-      });
+      };
+      let seconds: number;
+      if (script.kind === 'commercial' && script.look) {
+        try {
+          ({ seconds } = await renderAd(this.cfg.clips, input));
+        } catch (err) {
+          // The designed looks need the bundled fonts and resvg; the plain look always works.
+          console.warn(`[render] ${script.look} look failed, using the plain look: ${(err as Error).message.slice(0, 300)}`);
+          ({ seconds } = await renderClip(this.cfg.clips, input));
+        }
+      } else {
+        ({ seconds } = await renderClip(this.cfg.clips, input));
+      }
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
       const label =
         job.kind === 'station-id' ? (job.holiday ? `Station ID - ${job.holiday.holiday.name}` : 'Station ID') : job.kind === 'commercial' ? `Ad - ${script.headline}` : `Promo - ${job.subject.title}`;
@@ -241,10 +300,11 @@ export class Station {
         createdAt: Date.now(),
         seconds,
         brand: script.brand,
+        style: script.styleName,
         ...(job.kind === 'promo' ? { expiresAt: job.subject.start, promoKey: job.subject.key } : {}),
         ...(job.kind === 'station-id' && job.holiday ? { expiresAt: job.holiday.end, occasion: occasionKey(job.holiday) } : {}),
       });
-      return { kind: job.kind, file: rec.file, seconds };
+      return { kind: job.kind, file: rec.file, seconds, style: script.styleName };
     } finally {
       for (const f of [voiceTmp, videoTmp, bedTmp, backTmp, posterTmp]) await unlink(f).catch(() => undefined);
     }

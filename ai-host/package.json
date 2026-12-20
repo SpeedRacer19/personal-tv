@@ -17,6 +17,7 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.125",
     "@ai-sdk/openai": "^4.0.141",
+    "@resvg/resvg-js": "^2.6.2",
     "ai": "^7.1.15",
     "ai-sdk-ollama": "^4.7.1",
     "tsx": "^4.23.16",
