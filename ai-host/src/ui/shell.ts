@@ -14,7 +14,7 @@ export interface Brand {
   tagline: string;
 }
 
-export type NavKey = 'programmer' | 'clips' | 'system';
+export type NavKey = 'programmer' | 'clips' | 'logos' | 'system';
 
 export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -35,6 +35,7 @@ const ICONS: Record<string, string> = {
   mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
   code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
 };
 
@@ -48,6 +49,7 @@ export const ICONS_JSON = JSON.stringify(ICONS);
 const NAV: { key: NavKey; href: string; label: string; icon: string }[] = [
   { key: 'programmer', href: '/', label: 'Programmer', icon: 'tv' },
   { key: 'clips', href: '/clips', label: 'Clips', icon: 'film' },
+  { key: 'logos', href: '/logos', label: 'Logos', icon: 'image' },
   { key: 'system', href: '/system', label: 'System', icon: 'activity' },
 ];
 

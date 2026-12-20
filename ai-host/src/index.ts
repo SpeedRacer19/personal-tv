@@ -7,6 +7,7 @@
 //   GET  /llm-usage token usage and limits; POST to change the limits
 // `--once` runs a single pass and exits (handy for testing).
 // GET /clips is a preview gallery of the clips (see gallery.ts).
+// GET /logos sets channel logos in Tunarr (see logos/web.ts).
 // GET /system is a readable view of /status (see system.ts); /ui/* serves the
 // shared stylesheet, logo and fonts (see ui/shell.ts).
 
@@ -22,6 +23,8 @@ import { Station } from './station.js';
 import { Programmer } from './programmer/index.js';
 import { programmerRoutes } from './programmer/web.js';
 import { IntroMaker } from './programmer/intros.js';
+import { LogoService } from './logos/index.js';
+import { logoRoutes } from './logos/web.js';
 
 const cfg = loadConfig();
 const budget = new TokenBudget(
@@ -35,6 +38,8 @@ const tts = createTts(cfg.tts);
 const station = new Station(cfg, llm, tts);
 const programmer = new Programmer(cfg, llm, station.tunarr, undefined, Math.random, new IntroMaker(cfg, llm, tts, station.tunarr));
 const programmerHttp = programmerRoutes(programmer);
+const logos = new LogoService(cfg.clips.dir, station.tunarr, programmer, cfg.tunarr.publicUrl, cfg.tunarr.url);
+const logosHttp = logoRoutes(logos, cfg.station);
 
 console.log(`[ai-host] ${cfg.station.name} · host ${cfg.host.name} · LLM ${llm.label} · TTS ${tts.label}`);
 console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? cfg.tunarr.url : 'sync off'}`);
@@ -42,6 +47,7 @@ console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? c
 await station.store.load();
 await programmer.plans.load();
 await programmer.holidays.load();
+await logos.load();
 station.holidays = programmer.holidays;
 // Read the library in the background so the page has it when first opened.
 void programmer.getCatalog().catch((err) => console.warn(`[programmer] library read failed: ${(err as Error).message}`));
@@ -80,6 +86,7 @@ function status() {
 const server = http.createServer(async (req, res) => {
   if (handleUi(req, res)) return;
   if (await programmerHttp(req, res)) return;
+  if (await logosHttp(req, res)) return;
   const send = (code: number, body: unknown) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
@@ -160,6 +167,18 @@ if (cfg.programmer.enabled) {
     programmer.tick().catch((err) => console.error(`[programmer] check crashed: ${(err as Error).stack}`));
   setTimeout(tick, 30_000);
   setInterval(tick, Math.max(1, cfg.programmer.checkEveryMinutes) * 60_000);
+}
+
+// Channel logos: give new channels one and keep auto logos current (the
+// Holiday channel's follows the holiday). Hourly is plenty for that.
+if (cfg.tunarr.sync && cfg.logos.auto) {
+  const logoTick = () =>
+    logos.tick().then(
+      (r) => r.applied.length && console.log(`[logos] set ${r.applied.length}: ${r.applied.join(', ')}`),
+      (err) => console.error(`[logos] check crashed: ${(err as Error).stack}`),
+    );
+  setTimeout(logoTick, 60_000);
+  setInterval(logoTick, 60 * 60_000);
 }
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
