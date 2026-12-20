@@ -19,8 +19,10 @@ The AI host is modeled on [SUB/WAVE](https://github.com/perminder-klair/subwave)
 ```bash
 git clone https://github.com/SpeedRacer19/personal-tv && cd personal-tv
 cp .env.example .env        # set TZ, MEDIA_DIR, station name, AI settings
-docker compose up -d --build
+docker compose --profile tunarr up -d --build    # AI host + Tunarr
 ```
+
+Already running Tunarr somewhere else (for example the Unraid app)? Leave off `--profile tunarr`, set `TUNARR_URL`, `CLIPS_HOST_DIR` and `TUNARR_CLIPS_PATH` in `.env`, and give Tunarr the same clips folder. See [Unraid](#unraid) below.
 
 - Tunarr: `http://<server>:8000`
 - AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
@@ -34,6 +36,41 @@ With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offl
 | AI Host · Fake Commercials | Invented products from invented brands | up to `MAX_COMMERCIAL_SECONDS` (30 s) |
 
 Promos only cover programmes at least an hour away, and each one is deleted (and dropped from its filler list) before its show starts, so a promo never airs after the fact. Promos for one channel can air on any channel that uses the list, like real cross-promotion.
+
+## Unraid
+
+Install Tunarr from Community Apps, then run only the AI host from this repo.
+
+**1. One shared clips folder.** The AI host writes clips to a host folder, and Tunarr must read the same folder. Use:
+
+| | Host path | Container path |
+| --- | --- | --- |
+| AI host (writes) | `/mnt/user/appdata/personal-tv/clips` | `/clips` |
+| Tunarr (reads) | `/mnt/user/appdata/personal-tv/clips` | `/clips` |
+
+In the Tunarr app template, choose **Add another Path, Port, Variable, Label or Device** → Path, with container path `/clips`, host path `/mnt/user/appdata/personal-tv/clips`, access mode Read Only. The AI host creates the `station-ids`, `commercials` and `promos` subfolders and registers them in Tunarr itself. Don't add them as a Tunarr source by hand.
+
+**2. The rest of the Tunarr template:**
+- Config/appdata: the template's default (`/mnt/user/appdata/tunarr` → `/config/tunarr`) is fine.
+- Media: map your media share **read-only at the same container path your Plex container uses** (for example `/mnt/user/media` → `/media` if Plex sees `/media`). Tunarr then reads files straight off the array instead of streaming them through Plex, which Tunarr recommends for performance. If the paths can't match, add a path replacement on the Plex source in Tunarr.
+- Hardware transcoding: Intel iGPU, pass `/dev/dri` as a device. NVIDIA, use the Nvidia Driver plugin and the template's GPU variables (`--runtime=nvidia`, `NVIDIA_VISIBLE_DEVICES`). Then pick the matching transcode profile in Tunarr.
+- `TZ` set to your time zone. Keep the template's PUID/PGID (99/100 on Unraid): Tunarr only needs to read the clips.
+- Port 8000.
+
+**3. Run the AI host.** With the Docker Compose Manager plugin (or from the terminal), use this repo with a `.env` like:
+
+```env
+TZ=Asia/Bangkok
+TUNARR_URL=http://192.168.1.10:8000      # your Unraid server's IP
+CLIPS_HOST_DIR=/mnt/user/appdata/personal-tv/clips
+TUNARR_CLIPS_PATH=/clips                 # Tunarr's container path from step 1
+```
+
+and start it with `docker compose up -d --build` (no `--profile tunarr`). Check `http://<unraid-ip>:8090/status`: after the first pass, `lastPass.tunarr.synced` should be `true` and Tunarr should list the three **AI Host** filler lists.
+
+**4. Plex Live TV.** Needs Plex Pass. In Plex, set up a tuner and enter `http://<unraid-ip>:8000` by hand (automatic discovery doesn't reach a bridge-network container), then the XMLTV guide `http://<unraid-ip>:8000/api/xmltv.xml`.
+
+**5. Metadata timing.** Tunarr syncs Plex libraries every 6 hours by default. After Kometa adds labels or collections, run a library sync in Tunarr (or wait), and the next schedule generation picks them up.
 
 ## Set up the channels in Tunarr
 
