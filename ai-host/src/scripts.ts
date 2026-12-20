@@ -1,25 +1,31 @@
 // Writes the words for each clip. The LLM gets the host persona (like a
-// Sub/Wave DJ persona) plus a randomly chosen ad format, and asks for a small
-// JSON object; anything it gets wrong falls back to a template, so a broken or
+// Sub/Wave DJ persona) plus the clip style picked for this clip (see
+// clipstyles.ts, editable on the /styles page), and asks for a small JSON
+// object; anything it gets wrong falls back to a template, so a broken or
 // missing model never stops the station from having breaks.
 
 import { z } from 'zod';
 import type { Config } from './config.js';
 import type { Llm } from './llm.js';
+import { builtInStyle, LOOKS, type ClipStyle, type LookId, type StyleSettings } from './clipstyles.js';
 
 export type ClipKind = 'station-id' | 'commercial' | 'promo';
 
-/** Visual + writing style of a fake commercial. render.ts has the matching look. */
+/** The old six ad formats; render.ts still has a look for each (fallback renderer). */
 export type AdFormat = 'infomercial' | 'luxury' | 'retro' | 'pharma' | 'tech' | 'local';
 
-export const AD_FORMATS: Record<AdFormat, { brief: string }> = {
-  infomercial: { brief: 'a loud late-night infomercial: "But wait, there\'s more!", a fake price and a silly fake phone number' },
-  luxury: { brief: 'a hushed, over-serious luxury perfume or car ad, slow and breathy, for something mundane' },
-  retro: { brief: 'a cheesy 1980s toy or cereal ad with a jingle-like slogan' },
-  pharma: { brief: 'a calm pharmaceutical-style ad for an imaginary remedy for a TV-watching problem, with comically long side effects read fast at the end' },
-  tech: { brief: 'a minimalist tech product launch, dramatic pauses, for a pointless gadget' },
-  local: { brief: 'a folksy local business ad, the owner talking, with a fake address in a made-up town' },
+const LEGACY_FORMAT: Record<LookId, AdFormat> = {
+  toy80s: 'retro',
+  infomercial: 'infomercial',
+  pharma: 'pharma',
+  luxury: 'luxury',
+  tech: 'tech',
+  local: 'local',
+  lawyer: 'local',
 };
+
+/** One spoken line of a commercial and the words on screen while it plays. */
+export type Beat = { say: string; caption: string };
 
 export type CardScript = {
   kind: ClipKind;
@@ -35,8 +41,21 @@ export type CardScript = {
   voiceover: string;
   /** For commercials: the fictional brand, kept to avoid repeats. */
   brand?: string;
-  /** Commercials: which look to use. */
+  /** Commercials: the product's name. */
+  product?: string;
+  /** Commercials: the spoken beats with their captions, in order (the last is the call to action). */
+  beats?: Beat[];
+  /** Commercials: the visual look (adrender.ts). */
+  look?: LookId;
+  /** Commercials: the old format name, for the fallback renderer. */
   format?: AdFormat;
+  /** Voice role for tts.ts. */
+  voice?: string;
+  /** The clip style that made it. */
+  styleId?: string;
+  styleName?: string;
+  /** Station IDs and promos: accent colour from the style ("#rrggbb"). */
+  accent?: string;
   /** Commercials: e.g. "Only $19.99!" */
   offer?: string;
   /** Commercials: e.g. "1-800-NOT-REAL" or a fake address. */
@@ -65,15 +84,34 @@ const StationIdSchema = z.object({
 });
 
 const CommercialSchema = z.object({
-  brand: z.string().min(2).max(40),
-  product: z.string().min(2).max(60),
-  tagline: z.string().min(2).max(80),
-  cards: z.array(z.string().min(1).max(60)).min(1).max(4),
+  premises: z.array(z.string()).optional(),
+  brand: z.string().trim().min(2).max(40),
+  product: z.string().trim().min(2).max(60),
+  tagline: z.string().trim().min(2).max(80),
+  beats: z
+    .array(z.object({ say: z.string().trim().min(2).max(400), caption: z.string().trim().max(70).default('') }))
+    .min(2)
+    .max(6),
   offer: z.string().max(40).default(''),
   contact: z.string().max(60).default(''),
-  disclaimer: z.string().max(200).default(''),
-  voiceover: z.string().min(10).max(700),
+  disclaimer: z.string().max(220).default(''),
 });
+
+/** Accepts the older reply shape ({cards, voiceover}) by turning it into beats. */
+export function beatsFromCards(obj: unknown): unknown {
+  if (!obj || typeof obj !== 'object') return obj;
+  const o = obj as Record<string, unknown>;
+  if (Array.isArray(o.beats) || typeof o.voiceover !== 'string') return obj;
+  const cards = Array.isArray(o.cards) ? o.cards.map(String) : [];
+  const sentences = o.voiceover.match(/[^.!?]+[.!?]*\s*/g)?.map((x) => x.trim()).filter(Boolean) ?? [o.voiceover];
+  const n = Math.max(2, Math.min(cards.length + 1, sentences.length));
+  const per = Math.ceil(sentences.length / n);
+  const beats = Array.from({ length: n }, (_, i) => ({
+    say: sentences.slice(i * per, (i + 1) * per).join(' '),
+    caption: i === 0 ? String(o.tagline ?? '') : cards[i - 1] ?? '',
+  })).filter((b) => b.say);
+  return beats.length >= 2 ? { ...o, beats } : obj;
+}
 
 const PromoSchema = z.object({
   headline: z.string().min(2).max(80),
@@ -86,11 +124,22 @@ function systemPrompt(cfg: Config): string {
     `The host/announcer is ${cfg.host.name}: ${cfg.host.persona}`,
     `Tagline: ${cfg.station.tagline}`,
     'Rules: family-friendly; never name or imitate real companies, brands, products or real people;',
-    'every brand and product you invent must be clearly fictional and gently absurd;',
-    'write voiceover as natural spoken English with no stage directions, emoji, hashtags or URLs;',
+    'every brand and product you invent must be fictional;',
+    'write spoken lines as natural spoken English with no stage directions, emoji, hashtags or URLs;',
     'answer with ONE JSON object only, no markdown fences, no commentary.',
   ].join('\n');
 }
+
+/** What makes a fake ad land. Sent with every commercial request. */
+export const COMEDY_RULES = [
+  'How to make it funny (this matters most):',
+  '- Start from something TRUE: a real, specific, everyday annoyance, or a real ad cliche everyone recognises. The viewer should nod before they laugh.',
+  '- Add ONE absurd twist and follow it with total commitment and its own logic. Silly enough that nobody could believe it, true enough to sting a little.',
+  '- Play it completely straight, in the exact rhythm, catchphrases and cliches of the real genre. Never wink at the viewer or call it a parody.',
+  '- Be concrete and specific ("works on fitted sheets", "4 out of 5 dads", "seats seven action figures or five and a cooler"). Specific is funny; random is not.',
+  '- Escalate: each beat a little more ridiculous than the last. Save the biggest laugh for the end or slip it into the small print.',
+  '- The brand and product names must sound like believable names for that genre, not joke names. No pun as the whole joke. No filler like "amazing" or "revolutionary".',
+].join('\n');
 
 /** Pulls the first JSON object out of a model reply, tolerating fences and chatter. */
 export function extractJson(text: string): unknown {
@@ -114,6 +163,26 @@ function wordsFor(seconds: number): number {
   return Math.max(12, Math.round(seconds * 2.4));
 }
 
+const countWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+
+/** Drops middle beats (never the first or the call to action) until the words fit. */
+export function fitBeats(beats: Beat[], maxWords: number): Beat[] {
+  const out = beats.map((b) => ({ say: b.say.trim(), caption: b.caption.trim() }));
+  const total = () => out.reduce((a, b) => a + countWords(b.say), 0);
+  while (out.length > 2 && total() > maxWords) out.splice(out.length - 2, 1);
+  if (total() > maxWords) {
+    // Still long: trim the first beat, keep the call to action whole.
+    const room = Math.max(6, maxWords - countWords(out[out.length - 1]!.say));
+    out[0] = { ...out[0]!, say: trimWords(out[0]!.say, room) };
+  }
+  return out;
+}
+
+/** Seconds a commercial aims for: the style page's setting within MAX_COMMERCIAL_SECONDS. */
+export function commercialTarget(cfg: Config, settings?: StyleSettings): number {
+  return Math.max(10, Math.min(cfg.clips.maxCommercialSeconds, settings?.commercialSeconds ?? cfg.clips.maxCommercialSeconds) - 2);
+}
+
 export class ScriptWriter {
   constructor(
     private cfg: Config,
@@ -122,12 +191,13 @@ export class ScriptWriter {
   ) {}
 
   /** `greeting`: a holiday's day-of greeting, e.g. "Happy Veterans Day". */
-  async stationId(upNext: string[] = [], greeting = ''): Promise<CardScript> {
+  async stationId(upNext: string[] = [], greeting = '', style?: ClipStyle): Promise<CardScript> {
     const { cfg } = this;
     const reply = await this.llm.write(
       systemPrompt(cfg),
       [
         'Write a 6 to 9 second station ident.',
+        style?.brief ? `Tone: ${style.brief}` : '',
         `It must say the station name "${cfg.station.name}".`,
         greeting ? `It airs today only, so it must open with "${greeting} from ${cfg.station.name}!"` : '',
         upNext.length ? `You may tease one of these coming up: ${upNext.slice(0, 3).join('; ')}.` : '',
@@ -137,7 +207,7 @@ export class ScriptWriter {
         .join('\n'),
     );
     const parsed = reply ? StationIdSchema.safeParse(extractJson(reply)) : null;
-    const base = templates.stationId(cfg, upNext, this.rand, greeting);
+    const base = withStyle(templates.stationId(cfg, upNext, this.rand, greeting), style);
     if (parsed?.success) {
       const said = !greeting || parsed.data.voiceover.toLowerCase().includes(greeting.toLowerCase());
       return { ...base, subline: parsed.data.slogan, voiceover: said ? parsed.data.voiceover : `${greeting} from ${cfg.station.name}! ${parsed.data.voiceover}` };
@@ -145,51 +215,61 @@ export class ScriptWriter {
     return base;
   }
 
-  async commercial(recentBrands: string[]): Promise<CardScript> {
+  /** A fake commercial in `style` (default: the built-in infomercial). */
+  async commercial(recentBrands: string[], style?: ClipStyle, settings?: StyleSettings): Promise<CardScript> {
     const { cfg } = this;
-    const format = pick(Object.keys(AD_FORMATS) as AdFormat[], this.rand);
-    const words = wordsFor(cfg.clips.maxCommercialSeconds - 4);
+    const st = style ?? builtInStyle('infomercial')!;
+    const seconds = commercialTarget(cfg, settings);
+    const words = wordsFor(seconds - 2);
     const reply = await this.llm.write(
       systemPrompt(cfg),
       [
-        `Write a fake TV commercial, about ${cfg.clips.maxCommercialSeconds - 5} seconds long, for an invented product.`,
-        `Style: ${AD_FORMATS[format].brief}.`,
-        'Give it a hook, the product, and a punchy call to action.',
+        `Write a fake TV commercial, about ${seconds} seconds read aloud, in this style: ${st.name}.`,
+        st.brief ? `The style: ${st.brief}` : '',
+        st.ideas ? `Ideas you may riff on or ignore (never copy them word for word, and prefer a fresh idea of your own): ${st.ideas}` : '',
+        settings?.houseRules ? `House rules from the station owner, follow them: ${settings.houseRules}` : '',
+        '',
+        COMEDY_RULES,
+        '',
+        'First jot down three quite different premises, then write the ad for the funniest one.',
         recentBrands.length ? `Do not reuse these brands: ${recentBrands.join(', ')}.` : '',
-        'Return {"brand": "...", "product": "...", "tagline": "max 8 words",',
-        ' "cards": ["2 to 4 short on-screen lines, max 6 words each"],',
+        'Return {"premises": ["three one-line premises"], "brand": "...", "product": "the product name", "tagline": "max 8 words",',
+        ' "beats": [{"say": "what the voice says in this beat", "caption": "on-screen words for this beat, max 6 words"}],',
         ' "offer": "short price or deal line, or empty", "contact": "fake phone number or address, or empty",',
-        ' "disclaimer": "one silly line of small print", "voiceover": "max ' + words + ' words"}.',
+        ' "disclaimer": "one line of small print with a quiet joke in it"}.',
+        `Use 3 to 5 beats: the hook, the product, one or two escalating details, and a last call-to-action beat that says the brand. All "say" lines together: at most ${words} words.`,
       ]
-        .filter(Boolean)
+        .filter((l, i, a) => l || (a[i - 1] ?? '') !== '')
         .join('\n'),
     );
-    const parsed = reply ? CommercialSchema.safeParse(extractJson(reply)) : null;
+    const parsed = reply ? CommercialSchema.safeParse(beatsFromCards(extractJson(reply))) : null;
     if (parsed?.success && !recentBrands.some((b) => b.toLowerCase() === parsed.data.brand.toLowerCase())) {
       const d = parsed.data;
-      return {
-        kind: 'commercial',
-        format,
-        tag: 'SPONSORED',
-        headline: d.brand,
-        subline: d.tagline,
-        cards: [d.product, ...d.cards].slice(0, 4),
-        offer: d.offer || undefined,
-        contact: d.contact || undefined,
-        smallPrint: d.disclaimer,
-        voiceover: trimWords(d.voiceover, words),
+      const beats = fitBeats(
+        d.beats.map((b) => ({ say: b.say, caption: b.caption || '' })),
+        words,
+      );
+      return commercialScript(st, {
         brand: d.brand,
-      };
+        product: d.product,
+        tagline: d.tagline,
+        beats,
+        offer: d.offer,
+        contact: d.contact,
+        disclaimer: d.disclaimer,
+      });
     }
-    return templates.commercial(cfg, recentBrands, this.rand);
+    if (reply && parsed && !parsed.success) console.warn(`[scripts] commercial reply not usable: ${parsed.error.issues[0]?.message}`);
+    return templates.commercial(cfg, recentBrands, this.rand, st, words);
   }
 
-  async promo(subject: PromoSubject): Promise<CardScript> {
+  async promo(subject: PromoSubject, style?: ClipStyle): Promise<CardScript> {
     const { cfg } = this;
     const reply = await this.llm.write(
       systemPrompt(cfg),
       [
         'Write a 10 to 14 second promo for an upcoming programme on this station, like a real network trailer voiceover.',
+        style?.brief ? `Tone: ${style.brief}` : '',
         `Programme: "${subject.title}"${subject.year ? ` (${subject.year})` : ''}. Airs: ${subject.when} on channel ${subject.channelNumber} (${subject.channelName}).`,
         subject.summary ? `About it: ${subject.summary.slice(0, 400)}` : '',
         'Say the title, when it airs and the channel. Do not invent plot details beyond what is given.',
@@ -199,13 +279,14 @@ export class ScriptWriter {
         .join('\n'),
     );
     const parsed = reply ? PromoSchema.safeParse(extractJson(reply)) : null;
-    const base = templates.promoCard(cfg, subject);
+    const base = withStyle(templates.promoCard(cfg, subject), style);
     if (parsed?.success) {
       return { ...base, voiceover: parsed.data.voiceover };
     }
     return base;
   }
 }
+
 
 export function trimWords(text: string, max: number): string {
   const words = text.trim().split(/\s+/);
@@ -215,36 +296,316 @@ export function trimWords(text: string, max: number): string {
   return lastStop > cut.length / 2 ? cut.slice(0, lastStop + 1) : `${cut}.`;
 }
 
-// ---------------------------------------------------------------------------
-// Templates: used with LLM_PROVIDER=none, or whenever the model misbehaves.
-// ---------------------------------------------------------------------------
+/** Stamps a station ID or promo with its style (name, accent, voice). */
+function withStyle(script: CardScript, style?: ClipStyle): CardScript {
+  if (!style) return script;
+  return { ...script, styleId: style.id, styleName: style.name, accent: style.accent || undefined, voice: style.voice || undefined };
+}
 
-type FakeProduct = {
-  format: AdFormat;
+type AdCopy = {
   brand: string;
   product: string;
   tagline: string;
-  cards: string[];
+  beats: Beat[];
   offer?: string;
   contact?: string;
   disclaimer: string;
-  voiceover: string;
 };
 
-export const FAKE_PRODUCTS: FakeProduct[] = [
-  { format: 'infomercial', brand: 'Couchwell', product: 'The Remote Finder 3000', tagline: 'Never lose the remote again.', cards: ['Beeps when you clap', 'Works under cushions', 'Batteries sold separately'], offer: 'Only $19.99!', contact: '1-800-NOT-REAL', disclaimer: 'Clapping not included.', voiceover: "Lost the remote again? Not anymore! The Remote Finder 3000 beeps the moment you clap. Under cushions, behind the couch, even in the fridge. But wait, there's more! Order now and get a second one, for the second remote you also lost. Only nineteen ninety-nine!" },
-  { format: 'infomercial', brand: 'Snaxio', product: 'Bottomless Popcorn Bucket', tagline: 'Bottomless. Almost.', cards: ['Holds 40 handfuls', 'Self-butters*', 'Dishwasher curious'], offer: '3 easy payments of $9.99', contact: '1-888-POP-POPS', disclaimer: '*Butter may be imaginary.', voiceover: 'Are you tired of reaching the bottom of the popcorn before the movie ends? Introducing the Snaxio Bottomless Bucket. It holds forty handfuls and it self-butters. Probably. Call now!' },
-  { format: 'luxury', brand: 'Maison Duvet', product: 'Eau de Couch', tagline: 'Smell like you never left.', cards: ['A whisper of cushion', 'Notes of crumbs', 'Undertones of Sunday'], disclaimer: 'Do not apply to actual couches.', voiceover: 'Some fragrances capture a place. This one captures a couch. Eau de Couch, by Maison Duvet. A whisper of cushion. A hint of crumbs. For the person who has nowhere to be.' },
-  { format: 'luxury', brand: 'Velour', product: 'The Velour Slipper GT', tagline: 'Engineered for the hallway.', cards: ['Zero to fridge in 4 seconds', 'Hand-stitched', 'All-weather indoors'], disclaimer: 'Closed course. Professional shuffler.', voiceover: 'Precision. Comfort. Velocity. The Velour Slipper GT. Zero to fridge in four seconds. Because the walk to the kitchen deserves better.' },
-  { format: 'retro', brand: 'Crunchonauts', product: 'Crunchonauts Cereal', tagline: 'Blast off to breakfast!', cards: ['Now with more crunch', 'Glows a little', 'Part of a complete couch'], disclaimer: 'Glowing is normal. Probably.', voiceover: "Hey kids! It's Crunchonauts, the cereal that blasts off! Now with more crunch and a little bit of glow. Crunchonauts! Part of a complete couch breakfast!" },
-  { format: 'retro', brand: 'Rad Remote', product: 'Turbo Clicker', tagline: 'Change channels at the speed of rad!', cards: ['Two whole buttons', 'Neon edition', 'Batteries not included'], offer: 'Collect all 4 colours!', disclaimer: 'Speed of rad not measured.', voiceover: "Totally awesome! It's the Turbo Clicker from Rad Remote! Change channels at the speed of rad! Two whole buttons! Collect all four neon colours!" },
-  { format: 'pharma', brand: 'Snoozalin', product: 'Snoozalin', tagline: 'For couch-related drowsiness.', cards: ['Ask your sofa', 'If Snoozalin is right for you', 'Results may vary'], disclaimer: 'Side effects may include napping, more napping, and missing the ending.', voiceover: 'Do you fall asleep twenty minutes into every movie? Ask your sofa about Snoozalin. Side effects may include napping, more napping, drooling on cushions, and missing the ending of every film you start. Snoozalin.' },
-  { format: 'pharma', brand: 'Bingexa', product: 'Bingexa', tagline: 'Relief from just one more episode.', cards: ['Clinically imagined', 'Taken once nightly', 'Or eight times'], disclaimer: 'Do not take Bingexa if you have work tomorrow.', voiceover: 'Living with just-one-more-episode syndrome? Bingexa may help. Side effects include sudden sunrise, confusion about what day it is, and strong opinions about fictional people. Talk to your couch about Bingexa.' },
-  { format: 'tech', brand: 'Pausely', product: 'Pausely One', tagline: 'Life, paused.', cards: ['One button', 'Pauses everything', 'Except time'], offer: 'Available never', disclaimer: 'Time keeps moving. We checked.', voiceover: 'We asked ourselves one question. What if you could pause? Everything? Introducing Pausely One. One button. Pauses everything. Except time. Pausely One.' },
-  { format: 'tech', brand: 'Lumen', product: 'Lumen Lamp Air', tagline: 'Light. Reimagined. Again.', cards: ['Now 3% brighter', 'Thinner than before', 'Still a lamp'], disclaimer: 'Lamp sold separately from light.', voiceover: 'This is Lumen Lamp Air. It is thinner. It is brighter. By three percent. It is, still, a lamp. And we think you are going to love it.' },
-  { format: 'local', brand: "Big Earl's", product: "Big Earl's Recliner Barn", tagline: 'We recline so you can recline.', cards: ['Over 6 recliners', 'Free cup holder', 'Open most days'], contact: '12 Cushion Lane, Sofaville', disclaimer: 'Earl is average sized.', voiceover: "Hi, I'm Big Earl, and at Big Earl's Recliner Barn we've got over six recliners! Come on down to twelve Cushion Lane in Sofaville. We recline, so you can recline." },
-  { format: 'local', brand: "Dot's Pizza", product: 'The Commercial Break Pizza', tagline: 'Ready before the show comes back.', cards: ['Delivered in 3 minutes', "Or it's still coming", 'Extra cheese, extra fast'], contact: 'Call DOT-PIZZA', disclaimer: 'Delivery times are hopeful.', voiceover: "Hungry during the break? Dot's Pizza delivers the Commercial Break Pizza before your show comes back. Or at least we try. Call Dot's!" },
-];
+/** Builds the CardScript for a commercial in `style`. */
+export function commercialScript(style: ClipStyle, ad: AdCopy): CardScript {
+  const look = style.look ?? 'infomercial';
+  const captions = ad.beats.map((b) => b.caption).filter(Boolean);
+  return {
+    kind: 'commercial',
+    look,
+    format: LEGACY_FORMAT[look],
+    voice: style.voice || LOOKS[look].voice,
+    styleId: style.id,
+    styleName: style.name,
+    tag: 'SPONSORED',
+    headline: ad.brand,
+    subline: ad.tagline,
+    product: ad.product,
+    cards: [ad.product, ...captions].slice(0, 5),
+    beats: ad.beats,
+    offer: ad.offer || undefined,
+    contact: ad.contact || undefined,
+    smallPrint: ad.disclaimer,
+    voiceover: ad.beats.map((b) => b.say).join(' '),
+    brand: ad.brand,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Templates: used with LLM_PROVIDER=none, or whenever the model misbehaves.
+// Keyed by the built-in style they belong to.
+// ---------------------------------------------------------------------------
+
+const b = (say: string, caption: string): Beat => ({ say, caption });
+
+export const FAKE_ADS: Record<string, AdCopy[]> = {
+  'toy-80s': [
+    {
+      brand: 'Tax Return Rangers', product: 'Tax Return Rangers Action Figures', tagline: 'Deductions... ACTIVATE!',
+      beats: [
+        b('The evil Captain Audit is attacking Rangertown!', 'CAPTAIN AUDIT ATTACKS!'),
+        b('But the Tax Return Rangers have the power of itemized deductions!', 'ITEMIZED DEDUCTION POWER!'),
+        b("Press Gary's back for real calculator action! Every Ranger comes with a tiny filing cabinet and a vague sense of dread!", 'REAL CALCULATOR ACTION!'),
+        b('Tax Return Rangers! Collect all four quarterly estimates!', 'COLLECT ALL 4 QUARTERLIES!'),
+      ],
+      offer: 'Collect all 4!', disclaimer: 'Each sold separately. Refund not included. Figures do not actually file.',
+    },
+    {
+      brand: 'Mega Minivan Bot', product: 'Mega Minivan Bot', tagline: 'More than meets the cul-de-sac!',
+      beats: [
+        b("It's a minivan! But wait... it's a robot!", "IT'S A ROBOT!"),
+        b('A robot that transforms into... a slightly bigger minivan!', 'EVEN MORE MINIVAN!'),
+        b('Seats seven action figures, or five and a cooler! Real sliding door sound! Real dad sigh sound!', 'REAL DAD SIGH SOUND!'),
+        b('Mega Minivan Bot! More than meets the cul-de-sac!', 'MORE THAN MEETS THE CUL-DE-SAC'),
+      ],
+      offer: 'Booster seat sold separately', disclaimer: 'Robot does not transform. It is a minivan. Batteries not included.',
+    },
+    {
+      brand: 'Glamour Gail', product: "Glamour Gail's Dream Dental Plan", tagline: "She's got it all. Now she's covered.",
+      beats: [
+        b("It's Glamour Gail! She's got the dream house! The dream car!", 'THE DREAM HOUSE!'),
+        b('And now... the Dream Dental Plan!', 'THE DREAM DENTAL PLAN!'),
+        b('Comes with a teeny tiny deductible and a real waiting room with real old magazines!', 'REAL WAITING ROOM!'),
+        b("Glamour Gail's Dream Dental Plan! Gail's covered. Are you?", "GAIL'S COVERED!"),
+      ],
+      offer: 'Collect the whole network!', disclaimer: 'Pre-existing conditions sold separately. Ken-style boyfriend not covered.',
+    },
+    {
+      brand: 'Ooze-O', product: 'Ooze-O Mystery Slime', tagline: "It's gross! It's green! It's mostly wet!",
+      beats: [
+        b("It's green! It's gooey! It's Ooze-O!", "IT'S OOZE-O!"),
+        b('Squish it! Stretch it! Watch it slowly soak into the carpet forever!', 'SOAKS IN FOREVER!'),
+        b('New Ooze-O comes in a real trash can, so Mom knows exactly where to put it!', 'REAL TRASH CAN!'),
+        b("Ooze-O! It's mostly just wet!", "IT'S MOSTLY WET!"),
+      ],
+      offer: 'Now in Lime and Other Lime', disclaimer: 'Not for carpets, hair, dogs or Grandma. Contents may already be dry.',
+    },
+  ],
+  cereal: [
+    {
+      brand: 'Sugar Blasters', product: 'Frosted Sugar Blasters', tagline: 'Part of this complete breakfast!',
+      beats: [
+        b("Hey kids! It's Sugar Blasters! Now with forty percent more blast!", '40% MORE BLAST!'),
+        b("And there's a prize inside every box!", 'PRIZE INSIDE!'),
+        b("It's a coupon... for a different cereal!", "IT'S A COUPON!"),
+        b('Sugar Blasters! Part of this complete breakfast. The rest of the breakfast is doing most of the work.', 'PART OF THIS COMPLETE BREAKFAST'),
+      ],
+      disclaimer: 'Blast not measured. Breakfast shown is mostly the orange juice.',
+    },
+    {
+      brand: 'Wizard Whirls', product: 'Marshmallow Wizard Whirls', tagline: 'They\'re magically delicious-ish!',
+      beats: [
+        b("Barry the Breakfast Wizard has guarded his Wizard Whirls for eight hundred years.", '800 YEARS!'),
+        b("He's very tired, kids. Please stop chasing him.", 'PLEASE STOP CHASING BARRY'),
+        b('Now with marshmallow stars, moons, and a little marshmallow lawyer!', 'NEW MARSHMALLOW LAWYER!'),
+        b('Wizard Whirls! Barry wants to retire!', 'BARRY WANTS TO RETIRE'),
+      ],
+      disclaimer: 'Barry is under a non-chase order in four states.',
+    },
+  ],
+  infomercial: [
+    {
+      brand: 'Remote Leash', product: 'The Remote Leash', tagline: 'Never lose the remote. Ever. Again.',
+      beats: [
+        b('Has this ever happened to you? You sit down, and the remote... is gone. Forever.', 'THERE HAS TO BE A BETTER WAY!'),
+        b('Introducing the Remote Leash! A six-foot bungee cord that ties your remote to your wrist!', 'TIES RIGHT TO YOUR WRIST!'),
+        b("Now you'll never lose it again. Or leave the couch. Or shower alone.", 'NEVER LOSE IT AGAIN!'),
+        b("But wait, there's more! Order now and get a second leash for the TV! Only nineteen ninety-nine!", "BUT WAIT, THERE'S MORE!"),
+      ],
+      offer: 'Only $19.99!', contact: '1-800-LEASH-ME', disclaimer: 'Remote Leash is not a medical device. Please shower separately.',
+    },
+    {
+      brand: 'Sheet Wrangler', product: 'The Sheet Wrangler', tagline: 'Fitted sheets, finally defeated.',
+      beats: [
+        b("Can't fold a fitted sheet? Nobody can. Scientists have tried.", "NOBODY CAN FOLD THESE!"),
+        b('Introducing the Sheet Wrangler! Just stuff your sheet inside and close the lid.', 'JUST STUFF AND CLOSE!'),
+        b("Now it's a box! Your problem is the box's problem now!", "NOW IT'S A BOX!"),
+        b('The Sheet Wrangler! Three easy payments of twenty-nine ninety-five! Call now!', 'CALL NOW!'),
+      ],
+      offer: '3 payments of $29.95', contact: '1-888-WRANGLE', disclaimer: 'Sheet remains unfolded inside box. Do not open box.',
+    },
+    {
+      brand: 'Bottle Bopper', product: 'The Bottle Bopper', tagline: 'Get every last drop. Violently.',
+      beats: [
+        b("Tired of smacking the ketchup bottle like it owes you money?", 'SMACK SMACK SMACK!'),
+        b('The Bottle Bopper does the smacking for you, at four hundred smacks per minute!', '400 SMACKS PER MINUTE!'),
+        b("It gets every last drop. On your fries, your table, your ceiling, and your neighbour's car.", 'EVERY LAST DROP!'),
+        b("Bottle Bopper! Only fourteen ninety-nine! Safety goggles included!", 'GOGGLES INCLUDED!'),
+      ],
+      offer: 'Only $14.99!', contact: '1-800-BOP-BOPS', disclaimer: 'Not for use near walls, people or mustard.',
+    },
+  ],
+  pharma: [
+    {
+      brand: 'Remembera', product: 'Remembera', tagline: 'For doorway amnesia.',
+      beats: [
+        b('You walk into a room. And you forget why.', 'DOORWAY AMNESIA'),
+        b("If you suffer from doorway amnesia, ask your doctor about Remembera.", 'ASK YOUR DOCTOR'),
+        b("Side effects may include remembering why you came in, remembering everything else, and suddenly recalling every embarrassing thing you said in two thousand and nine.", 'REMEMBER WHY YOU CAME IN'),
+        b('Remembera. Wait, what was I saying?', 'Remembera'),
+      ],
+      disclaimer: 'Side effects may include remembering why you came in, remembering everything else, recalling every embarrassing thing you said in 2009, and knowing where the scissors are.',
+    },
+    {
+      brand: 'Replyzac', product: 'Replyzac', tagline: 'Relief from reply-all regret.',
+      beats: [
+        b('That feeling, when you hit reply all.', 'THAT FEELING.'),
+        b('Replyzac may help with the symptoms of reply-all regret, so you can face the office kitchen again.', 'FACE THE KITCHEN AGAIN'),
+        b('Do not take Replyzac if you are the person who started the thread. Side effects may include unsubscribing, moving to a cabin, and typing a message and never sending it.', 'TALK TO YOUR DOCTOR'),
+        b('Replyzac. Talk to your doctor. Just your doctor.', 'Replyzac'),
+      ],
+      disclaimer: 'Side effects may include unsubscribing from everything, moving to a cabin, drafting messages you never send, and a strong urge to use BCC.',
+    },
+    {
+      brand: 'Chargitol', product: 'Chargitol', tagline: 'For low-battery anxiety.',
+      beats: [
+        b('Two percent. No charger. Your heart begins to race.', '2% REMAINING'),
+        b('Chargitol treats the symptoms of low-battery anxiety, so you can live a little.', 'LIVE A LITTLE'),
+        b("Side effects may include leaving the house without a cable, looking at a sunset, and briefly not knowing what time it is.", 'ASK YOUR DOCTOR'),
+        b('Chargitol. Because life is more than a percentage.', 'Chargitol'),
+      ],
+      disclaimer: 'Side effects may include leaving the house without a cable, looking at a sunset, eye contact, and not knowing what time it is.',
+    },
+  ],
+  luxury: [
+    {
+      brand: 'Mardi', product: 'Mardi, by Maison Leveque', tagline: 'The fragrance of the middle of the week.',
+      beats: [
+        b('Tuesday.', 'Tuesday.'),
+        b('Notes of fluorescent light. A printer, warming up. A sandwich you are saving for later.', 'A sandwich, saved for later.'),
+        b('It is not the weekend. It will never be the weekend.', 'It is not the weekend.'),
+        b('Mardi. By Maison Leveque.', 'MARDI'),
+      ],
+      disclaimer: 'Mardi is available every day of the week, except Tuesday.',
+    },
+    {
+      brand: 'Velour', product: 'The Velour Slipper GT', tagline: 'Engineered for the hallway.',
+      beats: [
+        b('Precision. Comfort. Velocity.', 'Precision.'),
+        b('Zero to fridge in four seconds.', 'Zero to fridge in 4 seconds.'),
+        b('Because the walk to the kitchen deserves more.', 'The kitchen deserves more.'),
+        b('The Velour Slipper GT.', 'VELOUR GT'),
+      ],
+      disclaimer: 'Closed course. Professional shuffler. Do not attempt on stairs.',
+    },
+    {
+      brand: 'Le Retard', product: 'Le Retard Chronographe', tagline: 'It only tells you that you are late.',
+      beats: [
+        b('Time. We cannot hold it.', 'Time.'),
+        b('Le Retard does not tell you the hour. It tells you only one thing.', 'Only one thing.'),
+        b('You are late.', 'You are late.'),
+        b('Le Retard. Since whenever.', 'LE RETARD'),
+      ],
+      disclaimer: 'Watch is always correct. You are always late.',
+    },
+  ],
+  tech: [
+    {
+      brand: 'Spoon', product: 'Spoon Pro', tagline: 'Soup. Reimagined.',
+      beats: [
+        b('We asked ourselves. What if a spoon... could do more?', 'What if a spoon could do more?'),
+        b('Spoon Pro. It holds soup. Like before. But now it has an app.', 'Now it has an app.'),
+        b('Firmware updates every night. Soup holding, now three percent deeper.', '3% deeper.'),
+        b('Spoon Pro. Nine ninety-nine a month. Soup sold separately.', 'Spoon Pro'),
+      ],
+      offer: '$9.99/month', disclaimer: 'Spoon Pro requires an internet connection to spoon.',
+    },
+    {
+      brand: 'Portal', product: 'Portal Door OS', tagline: 'Your door. Now with updates.',
+      beats: [
+        b('For centuries, doors have done two things. Open. And close.', 'Open. Close.'),
+        b('Portal Door OS does both. With notifications.', 'With notifications.'),
+        b('Please do not close your door while it is updating.', 'Do not close while updating.'),
+        b('Portal. The door, rethought.', 'Portal'),
+      ],
+      offer: 'Available whenever', disclaimer: 'Update may take up to 40 minutes. Use a window.',
+    },
+  ],
+  local: [
+    {
+      brand: "Big Earl's", product: "Big Earl's Recliner Barn", tagline: 'We recline so you can recline.',
+      beats: [
+        b("Hi, I'm Big Earl, and at Big Earl's Recliner Barn we've got over six recliners!", 'OVER 6 RECLINERS!'),
+        b("That's my wife Doreen. She's in recliner number four. She's been there since March.", 'SAY HI DOREEN!'),
+        b('Every recliner comes with a free cup holder, and a free second cup holder if you ask nicely.', 'FREE CUP HOLDER!'),
+        b("Come on down to twelve Cushion Lane in Sofaville! We recline, so you can recline!", 'COME ON DOWN!'),
+      ],
+      contact: '12 Cushion Lane, Sofaville', disclaimer: 'Earl is of average size. Doreen is not for sale.',
+    },
+    {
+      brand: 'Carpet Kingdom', product: "Carpet Kingdom's We Sold The Building Sale", tagline: 'Everything must go. Including us.',
+      beats: [
+        b("Hi, I'm Debbie from Carpet Kingdom, and we accidentally sold the building.", 'WE SOLD THE BUILDING!'),
+        b('Everything must go by Friday. Every rug, every runner, and my brother Steve.', 'EVERYTHING MUST GO!'),
+        b("If it's on the floor, it's on sale. If it's not on the floor, Steve will put it there.", "IF IT'S ON THE FLOOR, IT'S ON SALE"),
+        b('Carpet Kingdom, forty-four Pile Road, Shagton. Bring a truck!', 'BRING A TRUCK!'),
+      ],
+      contact: '44 Pile Road, Shagton', disclaimer: 'Steve is not technically for sale.',
+    },
+    {
+      brand: "Sleepless Sam's", product: "Sleepless Sam's Mattress Outlet", tagline: 'Open 24 hours. I can\'t sleep either.',
+      beats: [
+        b("Hi, I'm Sleepless Sam. My mattress outlet is open twenty-four hours, because I can't sleep either.", 'OPEN 24 HOURS!'),
+        b("I've tested every mattress in this store. Personally. Last night. All of them.", 'PERSONALLY TESTED!'),
+        b("Come in at three in the morning and we'll talk about it. I'll make coffee.", "I'LL MAKE COFFEE"),
+        b("Sleepless Sam's! Nine Yawn Street, Dozeville!", 'COME ON DOWN!'),
+      ],
+      contact: '9 Yawn Street, Dozeville', disclaimer: 'Sam has not slept since the grand opening.',
+    },
+  ],
+  lawyer: [
+    {
+      brand: 'Gary Pell', product: 'Gary Pell, Attorney at Law', tagline: 'I fight for the toe.',
+      beats: [
+        b('Have you or a loved one stubbed a toe on furniture that was exactly where you left it?', 'STUBBED A TOE?'),
+        b("You may be entitled to compensation. Or at least a hug. I'm Gary Pell, and I fight for the toe.", 'I FIGHT FOR THE TOE'),
+        b("Coffee tables. Bed frames. That one step in the garage. They think they can get away with it. Not on my watch.", 'NOT ON MY WATCH'),
+        b('Call Gary Pell. One eight hundred, O W, my toe.', 'CALL NOW'),
+      ],
+      contact: '1-800-OW-MY-TOE', disclaimer: 'Gary Pell has never won a case against a coffee table.',
+    },
+    {
+      brand: 'Hartley & Hartley', product: 'Hartley & Hartley, Coffee Injury Lawyers', tagline: 'Lukewarm is a crime.',
+      beats: [
+        b('Did you order a hot coffee, and receive a merely warm coffee?', 'MERELY WARM COFFEE?'),
+        b('You may be entitled to a hotter coffee. At Hartley and Hartley, we believe lukewarm is a crime.', 'LUKEWARM IS A CRIME'),
+        b("We've recovered millions of degrees for people just like you.", 'MILLIONS OF DEGREES RECOVERED'),
+        b('Hartley and Hartley. We take it personally. Call now.', 'CALL NOW'),
+      ],
+      contact: '1-888-TOO-COOL', disclaimer: 'The other Hartley does not drink coffee.',
+    },
+  ],
+  'car-dealer': [
+    {
+      brand: "Mad Marty's", product: "Mad Marty's Minivan Madness", tagline: 'Every van has a story.',
+      beats: [
+        b("It's Mad Marty's Minivan Madness, and Marty has lost his mind!", 'MARTY HAS LOST HIS MIND!'),
+        b('Every van has a story. Most of the stories are about juice boxes.', 'EVERY VAN HAS A STORY!'),
+        b('Low miles, high snacks! Some of these vans have seen things! Marty will not tell you what!', 'LOW MILES! HIGH SNACKS!'),
+        b("Mad Marty's! Out on Route Nine! Look for the tube man! He's also mad!", 'LOOK FOR THE TUBE MAN!'),
+      ],
+      offer: '$0 down, $0 sense', contact: 'Route 9, Exit Whatever', disclaimer: 'Crumbs included at no extra charge.',
+    },
+  ],
+};
+
+/** All template ads with their style's look, for styles that have none of their own. */
+function adsFor(style: ClipStyle): AdCopy[] {
+  if (FAKE_ADS[style.id]) return FAKE_ADS[style.id]!;
+  const sameLook = Object.entries(FAKE_ADS)
+    .filter(([id]) => builtInStyle(id)?.look === style.look)
+    .flatMap(([, ads]) => ads);
+  return sameLook.length ? sameLook : Object.values(FAKE_ADS).flat();
+}
+
+/** Every template ad (smoke tests and the old renderer's tests use these). */
+export const FAKE_PRODUCTS = Object.entries(FAKE_ADS).flatMap(([id, ads]) => ads.map((ad) => ({ styleId: id, ...ad })));
 
 const STATION_SLOGANS = [
   'Your shows. Your station.',
@@ -277,22 +638,13 @@ export const templates = {
     };
   },
 
-  commercial(cfg: Config, recentBrands: string[], rand = Math.random): CardScript {
-    const fresh = FAKE_PRODUCTS.filter((p) => !recentBrands.includes(p.brand));
-    const p = pick(fresh.length ? fresh : FAKE_PRODUCTS, rand);
-    return {
-      kind: 'commercial',
-      format: p.format,
-      tag: 'SPONSORED',
-      headline: p.brand,
-      subline: p.tagline,
-      cards: [p.product, ...p.cards],
-      offer: p.offer,
-      contact: p.contact,
-      smallPrint: p.disclaimer,
-      voiceover: trimWords(p.voiceover, wordsFor(cfg.clips.maxCommercialSeconds - 4)),
-      brand: p.brand,
-    };
+  commercial(cfg: Config, recentBrands: string[], rand = Math.random, style?: ClipStyle, maxWords?: number): CardScript {
+    const st = style ?? builtInStyle('infomercial')!;
+    const all = adsFor(st);
+    const fresh = all.filter((p) => !recentBrands.includes(p.brand));
+    const ad = pick(fresh.length ? fresh : all, rand);
+    const words = maxWords ?? wordsFor(commercialTarget(cfg) - 2);
+    return commercialScript(st, { ...ad, beats: fitBeats(ad.beats, words) });
   },
 
   promoCard(cfg: Config, subject: PromoSubject): CardScript {

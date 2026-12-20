@@ -50,6 +50,8 @@ export const KOKORO_VOICES: Record<string, VoicePick> = {
   pharma: { voice: 'af_heart', speed: 1.0 },
   tech: { voice: 'bm_george', speed: 0.94 },
   local: { voice: 'af_aoede', speed: 1.02 },
+  toy80s: { voice: 'am_fenrir', speed: 1.14 },
+  lawyer: { voice: 'am_michael', speed: 0.96 },
 };
 
 /** Speaking style per role for OpenAI's gpt-4o-mini-tts. */
@@ -63,6 +65,8 @@ const OPENAI_STYLES: Record<string, string> = {
   pharma: 'A calm, reassuring pharmaceutical ad voice. Read the side effects quickly.',
   tech: 'A minimal, calm tech keynote voice with dramatic pauses.',
   local: 'A folksy, friendly small-town business owner.',
+  toy80s: 'A wildly over-excited 1980s Saturday-morning toy commercial announcer, shouting with joy.',
+  lawyer: 'A stern, serious daytime-TV injury lawyer looking straight into the camera.',
 };
 
 /** Parses TTS_VOICES: "role=voice", "role=voice@speed", "role=engine:voice@speed", comma separated. */
@@ -92,6 +96,8 @@ const ROLE_FAMILY: Record<string, string> = {
   pharma: 'commercial',
   tech: 'commercial',
   local: 'commercial',
+  toy80s: 'retro',
+  lawyer: 'commercial',
 };
 
 /**

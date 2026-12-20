@@ -17,6 +17,8 @@ export type ClipRecord = {
   /** Promos only: epoch ms after which the clip must not air. */
   expiresAt?: number;
   brand?: string;
+  /** Name of the clip style that made it. */
+  style?: string;
   /** Promos only: guide key "channelId|start|title" so one airing gets one promo. */
   promoKey?: string;
   /** Holiday station IDs: "holidayId:dayMs"; they expire when the holiday ends. */
