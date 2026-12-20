@@ -27,6 +27,7 @@ Already running Tunarr somewhere else (for example the Unraid app)? Leave off `-
 - Tunarr: `http://<server>:8000`
 - AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
 - Clip gallery: `http://<server>:8090/clips`, to watch every clip the host has made
+- System page: `http://<server>:8090/system`, a readable view of the status with a **Make clips now** button
 
 With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
 
