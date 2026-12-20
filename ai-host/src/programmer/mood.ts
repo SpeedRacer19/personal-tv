@@ -192,6 +192,7 @@ export function flowOrder(films: Film[], score: (f: Film) => number, rand = Math
       const f = left[i]!;
       let v = similarity(prev, f) + 0.05 * score(f) + 0.15 * rand();
       if (f.directors.length && f.directors.some((d) => prev.directors.includes(d))) v -= 0.3;
+      if (f.id === prev.id) v -= 2; // the same show twice in a row
       if (v > bestVal) {
         bestVal = v;
         best = i;

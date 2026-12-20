@@ -10,7 +10,7 @@ import type http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { facets, RATING_CHOICES } from './catalog.js';
-import { PlanSchema, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
+import { PlanSchema, CONTENTS, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
 import { defaultHours, type Programmer } from './index.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
@@ -90,10 +90,12 @@ async function overview(programmer: Programmer) {
     timezone: programmer.cfg.station.timezone,
     catalogError: 'error' in catalog ? catalog.error : null,
     films: cat?.films.length ?? 0,
+    movies: cat?.films.filter((f) => f.kind === 'movie').length ?? 0,
+    shows: cat?.films.filter((f) => f.kind === 'show').length ?? 0,
     skippedNoDuration: cat?.skippedNoDuration ?? 0,
     libraries: cat?.libraries ?? [],
     ...(cat ? facets(cat.films) : { genres: [], tags: [] }),
-    choices: { ratings: RATING_CHOICES, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES },
+    choices: { ratings: RATING_CHOICES, contents: CONTENTS, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES },
     lastTick: programmer.lastTick,
     channels: channels.map((c) => {
       const plan = programmer.plans.plan(c.id);

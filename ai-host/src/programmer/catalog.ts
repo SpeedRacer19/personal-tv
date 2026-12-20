@@ -6,7 +6,22 @@ import type { LibraryProgram, TunarrClient } from '../tunarr.js';
 import { SOURCE_NAME } from '../tunarr.js';
 import type { Plan } from './plans.js';
 
+export type Episode = {
+  id: string;
+  title: string;
+  season: number;
+  episode: number;
+  durationMs: number;
+  summary: string;
+};
+
+/**
+ * One schedulable thing: a movie, or a TV show (whose episodes air in order,
+ * a block at a time). Shows carry the show's own metadata, which is where
+ * Plex/Jellyfin keep the rating, genres and collections for TV.
+ */
 export type Film = {
+  kind: 'movie' | 'show';
   id: string;
   title: string;
   year: number | null;
@@ -17,6 +32,10 @@ export type Film = {
   summary: string;
   libraryId: string;
   directors: string[];
+  actors: string[];
+  studios: string[];
+  /** Shows only: episodes in air order (season, then episode), specials left out. */
+  episodes?: Episode[];
 };
 
 export type Library = { id: string; name: string; source: string; mediaType: string };
@@ -29,7 +48,7 @@ export async function loadCatalog(tunarr: TunarrClient): Promise<Catalog> {
   for (const s of sources) {
     if (s.type === 'local' && s.name === SOURCE_NAME) continue; // our own clips
     for (const l of s.libraries ?? []) {
-      if (l.mediaType !== 'movies' || l.enabled === false) continue;
+      if ((l.mediaType !== 'movies' && l.mediaType !== 'shows') || l.enabled === false) continue;
       libraries.push({ id: l.id, name: l.name, source: s.name, mediaType: l.mediaType });
     }
   }
@@ -43,15 +62,25 @@ export async function loadCatalog(tunarr: TunarrClient): Promise<Catalog> {
       console.warn(`[programmer] could not read library "${lib.name}": ${(err as Error).message}`);
       continue;
     }
+    const shows = new Map<string, Film>();
     for (const p of programs) {
-      const film = toFilm(p, lib.id);
-      if (!film) continue;
       // Unanalysed Plex items report no length and would not play anyway.
-      if (film.durationMs < 60_000) {
-        skippedNoDuration++;
+      if ((p.duration || 0) < 60_000) {
+        if (p.program?.type === 'movie' || p.program?.type === 'episode') skippedNoDuration++;
         continue;
       }
-      films.push(film);
+      if (p.program?.type === 'episode') {
+        addEpisode(shows, p, lib.id);
+        continue;
+      }
+      const film = toFilm(p, lib.id);
+      if (film) films.push(film);
+    }
+    for (const show of shows.values()) {
+      show.episodes!.sort((a, b) => a.season - b.season || a.episode - b.episode);
+      const lens = show.episodes!.map((e) => e.durationMs).sort((a, b) => a - b);
+      show.durationMs = lens[Math.floor(lens.length / 2)] ?? 0;
+      films.push(show);
     }
   }
   return { libraries, films, skippedNoDuration, loadedAt: Date.now() };
@@ -61,6 +90,7 @@ export function toFilm(p: LibraryProgram, libraryId: string): Film | null {
   const m = p.program;
   if (!m || (m.type && m.type !== 'movie') || m.state === 'missing') return null;
   return {
+    kind: 'movie',
     id: p.id,
     title: m.title ?? 'Untitled',
     year: m.year ?? null,
@@ -70,8 +100,51 @@ export function toFilm(p: LibraryProgram, libraryId: string): Film | null {
     tags: (m.tags ?? []).filter(Boolean),
     summary: [m.tagline, m.summary].filter(Boolean).join(' '),
     libraryId,
-    directors: (m.directors ?? []).map((d) => d.name).filter(Boolean),
+    directors: names(m.directors),
+    actors: names(m.actors).slice(0, 6),
+    studios: names(m.studios),
   };
+}
+
+const names = (xs?: { name: string }[]) => (xs ?? []).map((x) => x.name).filter(Boolean);
+
+/** Files an episode under its show, creating the show from its metadata. Specials (season 0) are skipped. */
+export function addEpisode(shows: Map<string, Film>, p: LibraryProgram, libraryId: string): void {
+  const m = p.program!;
+  if (m.state === 'missing') return;
+  const season = m.season?.index ?? 1;
+  if (season === 0) return;
+  const sh = m.show ?? {};
+  const key = sh.uuid ?? sh.id ?? m.showId ?? sh.title ?? 'unknown';
+  let show = shows.get(key);
+  if (!show) {
+    show = {
+      kind: 'show',
+      id: `show:${key}`,
+      title: sh.title ?? 'Unknown show',
+      year: sh.year ?? m.year ?? null,
+      rating: sh.rating ?? null,
+      durationMs: 0,
+      genres: names(sh.genres).length ? names(sh.genres) : names(m.genres),
+      tags: [...(sh.tags ?? [])],
+      summary: sh.summary ?? '',
+      libraryId,
+      directors: [],
+      actors: names(m.actors).slice(0, 6),
+      studios: names(m.studios),
+      episodes: [],
+    };
+    shows.set(key, show);
+  }
+  for (const t of m.tags ?? []) if (!show.tags.includes(t)) show.tags.push(t);
+  show.episodes!.push({
+    id: p.id,
+    title: m.title ?? '',
+    season,
+    episode: m.episodeNumber ?? 0,
+    durationMs: p.duration,
+    summary: m.summary ?? '',
+  });
 }
 
 // ---- content ratings ---------------------------------------------------------
@@ -105,6 +178,8 @@ function hasAny(have: string[], want: string[]): boolean {
 
 /** Why a film breaks the plan's hard rules, or null when it may air. */
 export function ruleBreak(f: Film, plan: Plan): string | null {
+  if (plan.content === 'movies' && f.kind !== 'movie') return 'TV show';
+  if (plan.content === 'shows' && f.kind !== 'show') return 'movie';
   if (plan.libraries.length && !plan.libraries.includes(f.libraryId)) return 'library';
   if (plan.maxRating) {
     const max = ratingLevel(plan.maxRating);
@@ -120,6 +195,7 @@ export function ruleBreak(f: Film, plan: Plan): string | null {
   if (plan.yearFrom !== null && (f.year === null || f.year < plan.yearFrom)) return 'year';
   if (plan.yearTo !== null && (f.year === null || f.year > plan.yearTo)) return 'year';
   const min = f.durationMs / 60_000;
+  if (f.kind === 'show') return null; // length limits are for movies
   if (plan.minMinutes !== null && min < plan.minMinutes) return 'length';
   if (plan.maxMinutes !== null && min > plan.maxMinutes) return 'length';
   return null;

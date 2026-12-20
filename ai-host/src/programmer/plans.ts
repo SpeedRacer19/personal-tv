@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 export const ORDERS = ['flow', 'release', 'title', 'random'] as const;
 export const REFRESHES = ['daily', 'weekly', 'manual'] as const;
+export const CONTENTS = ['movies', 'shows', 'both'] as const;
 export const PAD_MINUTES = [0, 5, 10, 15, 30, 60] as const;
 
 const list = z.array(z.string().trim().min(1)).default([]);
@@ -17,6 +18,10 @@ export const PlanSchema = z.object({
   enabled: z.boolean().default(false),
   /** Free text, e.g. "cozy Sunday: warm comedies, nothing grim". */
   mood: z.string().max(1000).default(''),
+  /** What the channel airs. TV shows air in episode order, a block at a time. */
+  content: z.enum(CONTENTS).default('movies'),
+  /** Roughly how long one sitting of a show runs, e.g. 60 = two half-hour sitcom episodes. */
+  blockMinutes: z.number().int().min(10).max(480).default(60),
   order: z.enum(ORDERS).default('flow'),
   refresh: z.enum(REFRESHES).default('daily'),
   /** Local hour the daily/weekly rebuild runs. */
@@ -52,6 +57,8 @@ export type Plan = z.infer<typeof PlanSchema>;
 
 export type PlannedItem = {
   programId: string;
+  kind?: 'movie' | 'episode';
+  showId?: string;
   title: string;
   year: number | null;
   rating: string | null;
@@ -65,6 +72,8 @@ export type ChannelState = {
   lastError?: string;
   /** programId -> planned air time (epoch ms) of its latest booking. */
   history: Record<string, number>;
+  /** Per show: the last episode known to have aired, and this build's bookings. */
+  shows?: Record<string, { resumeAfter?: string; booked: { e: string; at: number }[] }>;
   lastLineup?: { builtAt: number; method: string; theme?: string; items: PlannedItem[]; note?: string };
 };
 

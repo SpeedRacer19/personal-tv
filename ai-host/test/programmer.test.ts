@@ -42,6 +42,18 @@ function fakeTunarr() {
     duration: m.min * MIN,
     program: { type: 'movie', title: m.title, year: m.year, rating: m.rating, genres: m.genres.map((name) => ({ name })), tags: m.tags ?? [], summary: m.summary ?? null, state: 'ok' },
   }));
+  // A sitcom listed out of order, with a special, and a TV-MA drama.
+  const show = (uuid: string, title: string, rating: string, genres: string[], tags: string[] = []) => ({ uuid, title, year: 1990, rating, genres: genres.map((name) => ({ name })), tags, summary: `${title} summary` });
+  const sitcom = show('sh-1', 'Corner Diner', 'TV-PG', ['Comedy'], ['Sitcoms']);
+  const drama = show('sh-2', 'Night Ward', 'TV-MA', ['Drama', 'Crime']);
+  const ep = (id: string, sh: any, season: number, n: number, min: number) => ({
+    type: 'content', id, duration: min * MIN,
+    program: { type: 'episode', title: `Ep ${season}x${n}`, episodeNumber: n, season: { index: season }, show: sh, showId: sh.uuid, tags: [], state: 'ok' },
+  });
+  const episodes = [
+    ep('e1-3', sitcom, 1, 3, 22), ep('e1-1', sitcom, 1, 1, 22), ep('e0-1', sitcom, 0, 1, 22), ep('e1-2', sitcom, 1, 2, 22),
+    ep('e2-1', sitcom, 2, 1, 22), ep('e1-4', sitcom, 1, 4, 22), ep('d1', drama, 1, 1, 44), ep('d2', drama, 1, 2, 44),
+  ];
   const json = (body: unknown, status = 200) => new Response(body === undefined ? '' : JSON.stringify(body), { status });
   const fetchImpl = (async (url: string, init: RequestInit = {}) => {
     const u = new URL(url);
@@ -54,6 +66,7 @@ function fakeTunarr() {
         { id: 's1', type: 'plex', name: 'Plex', libraries: [{ id: 'lib-movies', name: 'Movies', mediaType: 'movies', enabled: true }, { id: 'lib-tv', name: 'TV', mediaType: 'shows', enabled: true }] },
         { id: 's2', type: 'local', name: 'AI Host Clips', libraries: [{ id: 'clips', name: 'c', mediaType: 'movies' }] },
       ]);
+    if (m === 'GET' && p === '/media-libraries/lib-tv/programs') return json({ result: episodes, total: episodes.length });
     if (m === 'GET' && p === '/media-libraries/lib-movies/programs') {
       const off = Number(u.searchParams.get('offset') ?? 0);
       return json({ result: programs.slice(off, off + 100), total: programs.length });
@@ -88,7 +101,7 @@ async function setup(llm?: Llm) {
   return { programmer, fake, dir };
 }
 
-const film = (o: Partial<Film>): Film => ({ id: 'x', title: 't', year: 2000, rating: 'PG', durationMs: 90 * MIN, genres: [], tags: [], summary: '', libraryId: 'l', directors: [], ...o });
+const film = (o: Partial<Film>): Film => ({ kind: 'movie', actors: [], studios: [], id: 'x', title: 't', year: 2000, rating: 'PG', durationMs: 90 * MIN, genres: [], tags: [], summary: '', libraryId: 'l', directors: [], ...o });
 
 test('ratings sit on one ladder, with country prefixes and unrated handled', () => {
   assert.equal(ratingLevel('PG-13'), ratingLevel('TV-14'));
@@ -168,7 +181,7 @@ test('preview writes nothing; empty rule set gives a clear error', async () => {
   assert.equal(r.written, false);
   assert.equal(fake.state.lineups['ch-1'], undefined);
   assert.ok(r.lineup.every((x) => x.type === 'content'));
-  await assert.rejects(programmer.build('ch-1', { write: false, plan: PlanSchema.parse({ requireTags: ['nope'] }) }), /No movies pass/);
+  await assert.rejects(programmer.build('ch-1', { write: false, plan: PlanSchema.parse({ requireTags: ['nope'] }) }), /No movies or shows pass/);
 });
 
 test('AI picks are limited to the eligible pool and keep their order', async () => {
@@ -227,4 +240,40 @@ test('tick rebuilds due channels only', async () => {
   await programmer.tick(Date.parse('2026-12-20T15:10:00Z'));
   assert.deepEqual(programmer.lastTick?.ran, []);
   assert.equal(fake.state.lineups['ch-1'], undefined);
+});
+
+test('TV shows air in episode order as blocks, obey show ratings, and resume after what aired', async () => {
+  const { programmer } = await setup();
+  const plan = PlanSchema.parse({ enabled: true, content: 'shows', maxRating: 'PG-13', padMinutes: 30, blockMinutes: 60, lineupHours: 2, refresh: 'manual' });
+  await programmer.plans.setPlan('ch-1', plan);
+  const now = Date.parse('2026-12-20T12:00:00Z'); // 19:00 Bangkok
+  const r = await programmer.build('ch-1', { write: true, now });
+  // TV-MA drama is out (show rating); movies are out (content = shows); the special is skipped.
+  assert.ok(r.items.every((i) => i.kind === 'episode' && i.title.startsWith('Corner Diner')));
+  assert.deepEqual(r.items.map((i) => i.programId).slice(0, 4), ['e1-1', 'e1-2', 'e1-3', 'e1-4']);
+  // Two 22-minute episodes per hour block, each on its own half hour.
+  assert.deepEqual(r.items.slice(0, 2).map((i) => new Date(i.start).getMinutes()), [0, 30]);
+
+  // 50 minutes later two episodes have aired (19:00, 19:30); the next build resumes at S1E3.
+  const r2 = await programmer.build('ch-1', { write: true, now: now + 50 * MIN });
+  assert.equal(r2.items[0]!.programId, 'e1-3');
+  // And wraps past the end of the show back to the start.
+  // Episodes: e1-1..e1-4 then e2-1. After S1E3..S2E1 air, it wraps to S1E1.
+  assert.deepEqual(r2.items.map((i) => i.programId).slice(0, 3), ['e1-3', 'e1-4', 'e2-1']);
+  // r2 starts 20:00; by 21:20 S1E3, S1E4 and S2E1 have aired.
+  const r3 = await programmer.build('ch-1', { write: true, now: now + 140 * MIN });
+  assert.equal(r3.items[0]!.programId, 'e1-1');
+});
+
+test('movies and shows mix on one channel; a show returns without repeating episodes', async () => {
+  const { programmer } = await setup();
+  const plan = PlanSchema.parse({ content: 'both', padMinutes: 30, lineupHours: 48, mood: 'comedy' });
+  const r = await programmer.build('ch-1', { write: false, plan });
+  const kinds = new Set(r.items.map((i) => i.kind));
+  assert.ok(kinds.has('movie') && kinds.has('episode'));
+  const dinerBlocks = r.items.filter((i, k) => i.showId === 'show:sh-1' && r.items[k - 1]?.showId !== 'show:sh-1').length;
+  assert.ok(dinerBlocks >= 1 && dinerBlocks <= 3, `blocks: ${dinerBlocks}`);
+  // No episode repeats within one build while the show has unaired ones.
+  const eps = r.items.filter((i) => i.showId === 'show:sh-1').map((i) => i.programId);
+  assert.equal(new Set(eps).size, eps.length);
 });
