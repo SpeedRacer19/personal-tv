@@ -1,64 +1,33 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Personal TV · Programmer</title>
-<style>
-  :root { --bg:#111418; --card:#1a1f26; --line:#2a313b; --text:#e7ebf0; --dim:#9aa5b1; --accent:#f0b429; --ok:#3ecf8e; --bad:#ef5f5f; }
-  * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
-  header h1 { margin:0; font-size:20px; }
-  header .meta { color:var(--dim); font-size:13px; }
-  main { max-width:1100px; margin:0 auto; padding:20px 24px 60px; }
-  .banner { background:#2b2414; border:1px solid #5c4a17; padding:10px 14px; border-radius:8px; margin-bottom:16px; }
-  .banner.bad { background:#2b1616; border-color:#6b2a2a; }
-  details.ch { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:12px; }
-  details.ch > summary { cursor:pointer; padding:14px 16px; display:flex; gap:12px; align-items:center; list-style:none; }
-  details.ch > summary::-webkit-details-marker { display:none; }
-  .num { font-weight:700; color:var(--accent); min-width:2.5em; }
-  .name { font-weight:600; }
-  .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--dim); }
-  .pill.on { border-color:var(--ok); color:var(--ok); }
-  .pill.err { border-color:var(--bad); color:var(--bad); }
-  .moodline { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
-  .body { padding:4px 16px 16px; border-top:1px solid var(--line); }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px 16px; margin-top:12px; }
-  label { display:block; font-size:12px; color:var(--dim); margin-bottom:4px; }
-  input, select, textarea { width:100%; background:#0f1317; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font:inherit; }
-  textarea { min-height:64px; resize:vertical; }
-  .check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--text); }
-  .check input { width:auto; }
-  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:18px 0 0; }
-  .hint { font-size:12px; color:var(--dim); margin-top:4px; }
-  .actions { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; align-items:center; }
-  button { background:#2a313b; color:var(--text); border:1px solid #3a434f; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
-  button.primary { background:var(--accent); color:#1a1400; border-color:var(--accent); font-weight:600; }
-  button:disabled { opacity:.6; cursor:wait; }
-  .status { font-size:13px; color:var(--dim); }
-  .status.bad { color:var(--bad); }
-  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:14px; }
-  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--dim); font-weight:500; font-size:12px; }
-  td.t { white-space:nowrap; color:var(--accent); }
-  td.why { color:var(--dim); font-size:13px; }
-  .notes { font-size:13px; color:var(--dim); margin-top:8px; }
-</style>
+<!--UI:HEAD-->
 </head>
 <body>
-<header>
-  <h1>Programmer</h1>
-  <span class="meta" id="meta">Loading…</span>
+<!--UI:SIDEBAR-->
+<div class="content">
+<header class="topbar">
+  <div class="left"><button class="ghost icon menu-btn" id="menu-btn" aria-label="Open navigation"></button><span class="page-title">Programmer</span></div>
+  <div class="right"><span class="status" id="meta">Loading…</span><button id="rescan" data-busy="Rescanning…" title="Re-read the movie and show library from Tunarr"></button></div>
 </header>
 <main>
+  <div class="stats" id="stats"></div>
   <div id="banners"></div>
-  <p class="hint">Give a channel a mood and rules, then Preview to see what it would air. Switching a channel on lets the programmer replace that channel's lineup in Tunarr at the next check (within a few minutes) and then on its refresh schedule. Channels left off are never touched.</p>
+  <h2 class="section-title">Channels <span class="count" id="ch-count">…</span></h2>
+  <p class="hint lead">Give a channel a mood and rules, then Preview to see what it would air. Switching a channel on lets the programmer replace that channel's lineup in Tunarr at the next check (within a few minutes) and then on its refresh schedule. Channels left off are never touched.</p>
   <datalist id="genres"></datalist>
   <datalist id="tags"></datalist>
   <div id="channels"></div>
 </main>
+</div>
+<!--UI:NAV-SCRIPT-->
 <script>
+const ICONS = /*UI:ICONS*/null || {};
+const svg = (name, cls = 'i') => {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  return t.content.firstChild;
+};
 const $ = (sel, el = document) => el.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -90,18 +59,45 @@ async function load() {
   try {
     data = await api('GET', '/api/programmer');
   } catch (e) {
-    $('#meta').textContent = 'Could not reach Tunarr: ' + e.message;
+    $('#meta').textContent = '';
+    $('#banners').replaceChildren(banner('Could not reach Tunarr: ' + e.message, true));
     return;
   }
-  $('#meta').textContent = `${data.movies} movies and ${data.shows} TV shows in Tunarr · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
+  $('#meta').textContent = `Times in ${data.timezone}`;
+  const managed = data.channels.filter((c) => c.plan.enabled).length;
+  const failing = data.channels.filter((c) => c.lastError).length;
+  const tick = data.lastTick;
+  $('#stats').replaceChildren(
+    stat('film', 'Movies', data.movies.toLocaleString(), data.libraries.length ? `${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}` : 'in Tunarr'),
+    stat('tv', 'TV shows', data.shows.toLocaleString(), 'in Tunarr'),
+    stat('tower', 'Managed channels', `${managed} of ${data.channels.length}`, failing ? `${failing} with errors` : data.enabled ? 'Scheduled rebuilds on' : 'Scheduled rebuilds off'),
+    stat('bot', 'Programmer', data.ai || 'Built-in', data.ai ? 'AI picks and orders' : 'No AI key set', true),
+    stat('clock', 'Last check', tick ? fmtTime(tick.at) : 'Not yet', tick ? (tick.errors.length ? `${tick.errors.length} errors` : tick.ran.length ? `Rebuilt ${tick.ran.length}` : 'Nothing due') : 'Runs every few minutes', true));
+  $('#ch-count').textContent = String(data.channels.length);
   const banners = $('#banners');
   banners.replaceChildren();
-  if (!data.enabled) banners.append(el('div', { class: 'banner', text: 'Scheduled rebuilds are off (PROGRAMMER_ENABLED=false). Preview and Rebuild still work.' }));
-  if (data.catalogError) banners.append(el('div', { class: 'banner bad', text: 'Could not read the movie library: ' + data.catalogError }));
-  if (data.skippedNoDuration) banners.append(el('div', { class: 'banner', text: `${data.skippedNoDuration} movies have no length in Tunarr and are skipped. In Plex, run Analyze on them, then rescan the library in Tunarr.` }));
+  if (!data.enabled) banners.append(banner('Scheduled rebuilds are off (PROGRAMMER_ENABLED=false). Preview and Rebuild still work.'));
+  if (data.catalogError) banners.append(banner('Could not read the movie library: ' + data.catalogError, true));
+  if (data.skippedNoDuration) banners.append(banner(`${data.skippedNoDuration} movies have no length in Tunarr and are skipped. In Plex, run Analyze on them, then rescan the library in Tunarr.`));
   $('#genres').replaceChildren(...data.genres.map((g) => el('option', { value: g.name })));
   $('#tags').replaceChildren(...data.tags.map((g) => el('option', { value: g.name })));
-  $('#channels').replaceChildren(...data.channels.map(channelCard));
+  $('#channels').replaceChildren(...(data.channels.length ? data.channels.map(channelCard) : [el('div', { class: 'empty', text: 'No channels in Tunarr yet. Create one in Tunarr and it shows up here.' })]));
+}
+
+function stat(ico, label, value, sub, small) {
+  return el('div', { class: 'card stat' },
+    el('div', { class: 'ico' }, svg(ico)),
+    el('div', { style: 'min-width:0' },
+      el('div', { class: 'lbl', text: label }),
+      el('div', { class: 'val' + (small ? ' small' : ''), text: value }),
+      sub ? el('div', { class: 'sub', text: sub }) : null));
+}
+function banner(text, bad) {
+  return el('div', { class: 'banner' + (bad ? ' bad' : '') }, svg('alert', 'i sm'), el('span', { text }));
+}
+function setPill(pill, on, err) {
+  pill.className = 'pill' + (err ? ' err' : on ? ' on' : '');
+  pill.replaceChildren(el('span', { class: 'dot' + (err ? ' err' : on ? ' on' : '') }), err ? 'Error' : on ? 'Managed' : 'Off');
 }
 
 function field(labelText, input, hint) {
@@ -172,7 +168,8 @@ function channelCard(ch) {
 
   const status = el('span', { class: 'status' });
   const out = el('div');
-  const pill = el('span', { class: 'pill' + (p.enabled ? ' on' : '') + (ch.lastError ? ' err' : ''), text: ch.lastError ? 'error' : p.enabled ? 'on' : 'off' });
+  const pill = el('span');
+  setPill(pill, p.enabled, ch.lastError);
   const showDay = () => {
     f.refreshDay.parentElement.style.display = f.refresh.value === 'weekly' ? '' : 'none';
     f.blockMinutes.parentElement.style.display = f.content.value === 'movies' ? 'none' : '';
@@ -195,13 +192,12 @@ function channelCard(ch) {
     }
   };
   const save = el('button', { text: 'Save', 'data-busy': 'Saving…' });
-  const preview = el('button', { text: 'Preview', 'data-busy': 'Planning…' });
-  const rebuild = el('button', { class: 'primary', text: 'Rebuild now', 'data-busy': 'Writing to Tunarr…' });
+  const preview = el('button', { 'data-busy': 'Planning…' }, svg('play', 'i sm'), 'Preview');
+  const rebuild = el('button', { class: 'primary', 'data-busy': 'Writing to Tunarr…' }, svg('refresh', 'i sm'), 'Rebuild now');
   save.addEventListener('click', () => run(save, async () => {
     await api('PUT', `/api/programmer/channels/${ch.id}`, read());
     status.textContent = 'Saved.';
-    pill.className = 'pill' + (f.enabled.checked ? ' on' : '');
-    pill.textContent = f.enabled.checked ? 'on' : 'off';
+    setPill(pill, f.enabled.checked, false);
   }));
   preview.addEventListener('click', () => run(preview, async () => {
     const r = await api('POST', `/api/programmer/channels/${ch.id}/preview`, read());
@@ -219,14 +215,15 @@ function channelCard(ch) {
   const last = ch.lastLineup
     ? el('div', { class: 'notes', text: `Last built ${fmtTime(ch.lastLineup.builtAt)} by ${ch.lastLineup.method}: ${ch.lastLineup.items.length} programmes${ch.lastLineup.theme ? ' · “' + ch.lastLineup.theme + '”' : ''}.` })
     : null;
-  const err = ch.lastError ? el('div', { class: 'notes', style: 'color:var(--bad)', text: 'Last run failed: ' + ch.lastError }) : null;
+  const err = ch.lastError ? el('div', { class: 'notes bad', text: 'Last run failed: ' + ch.lastError }) : null;
 
-  const card = el('details', { class: 'ch' },
+  const card = el('details', { class: 'ch card' },
     el('summary', {},
       el('span', { class: 'num', text: String(ch.number) }),
       el('span', { class: 'name', text: ch.name }),
       pill,
-      el('span', { class: 'moodline', text: p.mood || 'no mood set' })),
+      el('span', { class: 'moodline', text: p.mood || 'No mood set' }),
+      svg('chevron', 'i sm chev')),
     el('div', { class: 'body' },
       err, last,
       el('div', { class: 'grid' },
@@ -261,7 +258,8 @@ function channelCard(ch) {
         field('Longest movie (minutes)', f.maxMinutes),
         data.libraries.length > 1 ? field('Libraries (none selected = all)', libs) : null),
       el('div', { class: 'actions' }, save, preview,
-        el('label', { class: 'check' }, confirmRebuild, 'Replace this channel’s lineup'), rebuild, status),
+        el('label', { class: 'check', style: 'margin-left:auto' }, confirmRebuild, 'Replace this channel’s lineup'), rebuild),
+      el('div', { class: 'notes' }, status),
       out));
   showDay();
   return card;
@@ -273,12 +271,12 @@ function lineupView(r) {
   for (const it of r.items) {
     if (!divided && r.nextRebuildAt && it.start >= r.nextRebuildAt) {
       divided = true;
-      rows.push(el('tr', {}, el('td', { colSpan: 5, class: 'why', style: 'text-align:center;border-bottom:1px dashed var(--line)',
+      rows.push(el('tr', { class: 'divider' }, el('td', { colSpan: 5,
         text: `Next rebuild ${fmtTime(r.nextRebuildAt)} replaces everything below. It's a spare in case that rebuild fails.` })));
     }
     rows.push(row(it, divided));
   }
-  function row(it, spare) { return el('tr', { style: (it.kind === 'intro' ? 'color:var(--dim);font-style:italic;' : '') + (spare ? 'opacity:.55' : '') },
+  function row(it, spare) { return el('tr', { class: [it.kind === 'intro' ? 'intro' : '', spare ? 'spare' : ''].join(' ').trim() },
     el('td', { class: 't', text: fmtTime(it.start) }),
     el('td', { text: `${it.title}${it.year ? ' (' + it.year + ')' : ''}` }),
     el('td', { text: it.kind === 'intro' ? '' : it.rating || 'NR' }),
@@ -289,9 +287,24 @@ function lineupView(r) {
     el('div', { class: 'notes', text: `${r.method}${r.theme ? ' · “' + r.theme + '”' : ''} · ${r.items.length} programmes over ${r.hours}h${excluded ? ' · left out: ' + excluded : ''}` }),
     r.moodRules && r.moodRules.length ? el('div', { class: 'notes', style: 'color:var(--accent)', text: `From the mood, used as rules: ${r.moodRules.join(' · ')}` }) : null,
     ...r.notes.map((n) => el('div', { class: 'notes', text: n })),
-    el('table', {}, el('thead', {}, el('tr', {}, ...['Starts', 'Title', 'Rating', 'Length', 'Why'].map((h) => el('th', { text: h })))), el('tbody', {}, ...rows)));
+    el('div', { class: 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, ...['Starts', 'Title', 'Rating', 'Length', 'Why'].map((h) => el('th', { text: h })))), el('tbody', {}, ...rows))));
 }
 
+$('#menu-btn').append(svg('menu'));
+const rescan = $('#rescan');
+rescan.append(svg('refresh', 'i sm'), 'Rescan library');
+rescan.addEventListener('click', async () => {
+  rescan.disabled = true;
+  $('#meta').textContent = rescan.dataset.busy;
+  try {
+    await api('POST', '/api/programmer/library/refresh');
+    await load();
+  } catch (e) {
+    $('#banners').prepend(banner('Rescan failed: ' + e.message, true));
+  } finally {
+    rescan.disabled = false;
+  }
+});
 load();
 </script>
 </body>

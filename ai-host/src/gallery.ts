@@ -9,6 +9,9 @@ import type http from 'node:http';
 import path from 'node:path';
 import type { ClipStore } from './store.js';
 import type { ClipKind } from './scripts.js';
+import { escapeHtml, icon, page, type Brand } from './ui/shell.js';
+
+const ICON: Record<ClipKind, string> = { 'station-id': 'tower', commercial: 'clapper', promo: 'mic' };
 
 const TITLES: Record<ClipKind, string> = {
   'station-id': 'Station IDs',
@@ -16,14 +19,15 @@ const TITLES: Record<ClipKind, string> = {
   promo: 'Promos',
 };
 
-export function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-}
+export { escapeHtml };
 
-export function galleryHtml(store: ClipStore, stationName: string, timeZone: string): string {
+export function galleryHtml(store: ClipStore, brand: Brand | string, timeZone: string): string {
+  const b: Brand = typeof brand === 'string' ? { name: brand, tagline: '' } : brand;
   const fmt = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'medium', timeStyle: 'short' });
+  let total = 0;
   const sections = (Object.keys(TITLES) as ClipKind[]).map((kind) => {
     const clips = store.ofKind(kind).slice().sort((a, b) => b.createdAt - a.createdAt);
+    total += clips.length;
     const cards = clips
       .map((c) => {
         const src = `/clips/files/${c.file.split('/').map(encodeURIComponent).join('/')}`;
@@ -31,29 +35,20 @@ export function galleryHtml(store: ClipStore, stationName: string, timeZone: str
         const meta = [`${c.seconds}s`, fmt.format(c.createdAt), c.expiresAt ? `airs until ${fmt.format(c.expiresAt)}` : '']
           .filter(Boolean)
           .join(' · ');
-        return `<figure><video src="${escapeHtml(src)}" controls preload="metadata"></video>` +
-          `<figcaption><b>${escapeHtml(name)}</b><br><span>${escapeHtml(meta)}</span></figcaption></figure>`;
+        return `<figure class="card clip"><video src="${escapeHtml(src)}" controls preload="metadata"></video>` +
+          `<figcaption class="cap"><div class="ttl">${escapeHtml(name)}</div><div class="meta">${escapeHtml(meta)}</div></figcaption></figure>`;
       })
       .join('');
-    return `<h2>${TITLES[kind]} <small>(${clips.length})</small></h2>` +
-      (cards ? `<div class="grid">${cards}</div>` : '<p class="empty">None yet.</p>');
+    return `<h2 class="section-title">${icon(ICON[kind], 'i sm')}${TITLES[kind]} <span class="count">${clips.length}</span></h2>` +
+      (cards ? `<div class="gallery">${cards}</div>` : '<div class="empty" style="margin-bottom:32px">None yet.</div>');
   });
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(stationName)} · clips</title>
-<style>
-  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: 24px; background: #111; color: #eee; }
-  h1 { margin: 0 0 4px; } h2 { margin: 32px 0 12px; } small, span, .empty { color: #999; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
-  figure { margin: 0; background: #1c1c1c; border-radius: 8px; overflow: hidden; }
-  video { width: 100%; aspect-ratio: 16 / 9; background: #000; display: block; }
-  figcaption { padding: 8px 10px; word-break: break-word; }
-  a { color: #7cc4ff; }
-</style></head><body>
-<h1>${escapeHtml(stationName)}</h1>
-<p>Clips the AI host has made. Tunarr plays them as filler. <a href="/status">Status</a></p>
-${sections.join('\n')}
-</body></html>`;
+  return page({
+    title: 'Clips',
+    active: 'clips',
+    brand: b,
+    actions: `<span class="status">${total} ${total === 1 ? 'clip' : 'clips'}</span>`,
+    body: `<p class="hint lead">Clips the AI host has made. Tunarr plays them as filler between programmes.</p>\n${sections.join('\n')}`,
+  });
 }
 
 /** Handles /clips routes. Returns false for any other URL. */
@@ -62,14 +57,14 @@ export async function handleGallery(
   res: http.ServerResponse,
   store: ClipStore,
   clipsDir: string,
-  stationName: string,
+  brand: Brand | string,
   timeZone: string,
 ): Promise<boolean> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname === '/clips' || url.pathname === '/clips/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : galleryHtml(store, stationName, timeZone));
+    res.end(req.method === 'HEAD' ? undefined : galleryHtml(store, brand, timeZone));
     return true;
   }
   if (!url.pathname.startsWith('/clips/files/')) return false;
