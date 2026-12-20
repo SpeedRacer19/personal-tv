@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../src/config.js';
-import { KOKORO_VOICES, SubwaveVoice, parseVoiceMap, pickVoice, splitForSpeech } from '../src/tts.js';
+import { KOKORO_VOICES, KokoroVoice, SubwaveVoice, createTts, parseVoiceMap, pickVoice, splitForSpeech } from '../src/tts.js';
 import { probeDuration, run } from '../src/render.js';
 
 test('splitForSpeech keeps chunks under the limit and pauses at sentence ends', () => {
@@ -66,4 +66,76 @@ test('subwave engine stops after a refused login instead of retrying', async () 
   await assert.rejects(sw.speak('One. Two. Three.', path.join(os.tmpdir(), 'x.wav')), /refused the admin login/);
   await assert.rejects(sw.speak('Again.', path.join(os.tmpdir(), 'y.wav')), /refused the admin login/);
   assert.equal(calls, 1);
+});
+
+test('kokoro engine sends every sentence with its voice, speed, language and pause to the worker', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kokoro-'));
+  try {
+    // A stand-in for the venv's python: records the job and writes a tiny file.
+    const fakePython = path.join(dir, 'python');
+    await writeFile(
+      fakePython,
+      `#!/usr/bin/env node
+let s = '';
+process.stdin.on('data', (d) => (s += d)).on('end', () => {
+  const fs = require('node:fs');
+  fs.writeFileSync(${JSON.stringify(path.join(dir, 'job.json'))}, JSON.stringify({ args: process.argv.slice(2), model: process.env.KOKORO_MODEL, job: JSON.parse(s) }));
+  fs.writeFileSync(JSON.parse(s).out, 'RIFF');
+});
+`,
+    );
+    await chmod(fakePython, 0o755);
+    const cfg = loadConfig().tts;
+    Object.assign(cfg, { kokoroPython: fakePython, kokoroScript: fakePython, kokoroModel: fakePython, kokoroVoicesFile: fakePython });
+    const kv = new KokoroVoice(cfg, parseVoiceMap('tech=pocket-tts:alba'));
+    const out = path.join(dir, 'out', 'pharma.wav');
+    await kv.speak('Feel better today. Side effects may include dizziness and dry mouth.', out, 'pharma');
+    const rec = JSON.parse(await readFile(path.join(dir, 'job.json'), 'utf8'));
+    assert.equal(rec.args[0], '-I');
+    assert.equal(rec.model, fakePython);
+    assert.equal(rec.job.out, out);
+    assert.equal(rec.job.chunks.length, 2);
+    assert.deepEqual(rec.job.chunks[0], { text: 'Feel better today.', voice: 'af_heart', speed: 1, lang: 'en-us', pause: 0.38 });
+    assert.equal(rec.job.chunks[1].speed, 1.25); // side effects read fast
+    assert.equal(rec.job.chunks[1].pause, 0);
+    // A TTS_VOICES entry for another engine falls back to the built-in Kokoro voice.
+    assert.equal(kv.plan('Think different.', 'tech')[0]!.voice, 'bm_george');
+    assert.equal(kv.plan('Indulge.', 'luxury')[0]!.lang, 'en-gb');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('kokoro engine on the lite image says so and falls back to Piper', async () => {
+  const cfg = loadConfig().tts;
+  Object.assign(cfg, { engine: 'kokoro', kokoroPython: '/nonexistent/python', piperBinary: '/nonexistent/piper' });
+  const tts = createTts(cfg);
+  assert.match(tts.label, /kokoro.*Piper fallback/);
+  const warnings: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: string) => warnings.push(m);
+  try {
+    // Piper is missing here too, so the call fails, but only after the Kokoro warning.
+    await assert.rejects(tts.speak('Hello there.', path.join(os.tmpdir(), 'never.wav'), 'promo'));
+  } finally {
+    console.warn = warn;
+  }
+  assert.match(warnings.join('\n'), /only in the all-in-one image/);
+});
+
+// Real synthesis when a Kokoro install is present (the :aio image, or a dev venv).
+const realPython = process.env.KOKORO_TEST_PYTHON;
+test('kokoro engine renders real speech', { skip: !realPython && 'set KOKORO_TEST_PYTHON to run' }, async () => {
+  const cfg = loadConfig().tts;
+  cfg.kokoroPython = realPython!;
+  await access(cfg.kokoroModel);
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'kokoro-real-'));
+  try {
+    const out = path.join(dir, 'id.wav');
+    await new KokoroVoice(cfg, {}).speak('You are watching Jaeger Picture Show. Step into the drift.', out, 'station-id');
+    const secs = await probeDuration(out);
+    assert.ok(secs > 2 && secs < 10, `duration ${secs}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

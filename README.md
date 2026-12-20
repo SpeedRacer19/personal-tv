@@ -172,7 +172,7 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `STATION_NAME`, `STATION_TAGLINE` | Jaeger Picture Show | Shown and spoken in every clip |
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
-| `TTS_ENGINE` | `piper` | `piper` (offline), `subwave` (a Sub/Wave station's voices, see below), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
+| `TTS_ENGINE` | `piper` (`kokoro` in the `:aio` image) | `kokoro` (built into the all-in-one image), `piper` (offline), `subwave` (a Sub/Wave station's voices, see below), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
 | `TTS_VOICES` | built-in Kokoro picks | Voice per clip type, e.g. `station-id=am_michael,promo=am_fenrir@0.95` |
 | `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
 | `CLIP_ARTWORK` | `true` | Promos show the title's poster over its backdrop; station IDs use a backdrop of something coming up. Art comes from Tunarr, which gets it from Plex/Jellyfin |
@@ -185,6 +185,23 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `PROGRAMMER_INTROS_PER_BUILD` | `auto` | Host intros per build: `auto` = every feature before the next rebuild, a number caps it, 0 = none |
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
+
+## Lite or all-in-one image
+
+The AI host comes in two images. Both have the same features and settings; they differ only in which voices are built in.
+
+| Image | Tag | Voices built in | Size | Pick it if |
+| --- | --- | --- | --- | --- |
+| Lite | `:latest` (also `:lite`) | Piper | base | You already run Sub/Wave or a Kokoro-FastAPI server, or don't need good voices |
+| All-in-one | `:aio` | Kokoro and Piper | about 300 MB more | You want natural voices with nothing else to install |
+
+On Unraid, use [unraid/personal-tv-ai-host-aio.xml](unraid/personal-tv-ai-host-aio.xml) for the all-in-one image; it defaults to `TTS_ENGINE=kokoro`. Already on the lite template? Change **Repository** to `ghcr.io/speedracer19/personal-tv-ai-host:aio` and set **Voice engine** to `kokoro`. With compose, set `INSTALL_KOKORO=true` and `TTS_ENGINE=kokoro` in `.env`, then `docker compose build ai-host`.
+
+Kokoro (v1.0, int8, via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx), MIT; the model is Apache-2.0) runs on the CPU, no GPU needed. On a 4-core CPU it renders speech in 0.4 to 0.8 times its length (a 30-second ad takes roughly 12 to 25 seconds) and uses about 400 MB of RAM, only while speaking. Clips are made in the background, so this never holds up playback. It uses the same per-clip voices as the Sub/Wave option below, and `TTS_VOICES` changes them the same way (any of Kokoro's English voices, `af_*`/`am_*` American, `bf_*`/`bm_*` British). If Kokoro fails, or you set `kokoro` on the lite image, the clip is voiced by Piper and the log says why.
+
+To hear the voice setup without waiting for a pass: `docker exec personal-tv-ai-host npx tsx src/voice-check.ts promo` (any role) writes `/tmp/voice-check-promo.wav` inside the container.
+
+Why not bundle more engines? PocketTTS and Chatterbox are much heavier (PyTorch, several GB; Chatterbox wants a GPU) for a modest gain over Kokoro. Use them through Sub/Wave if you have it.
 
 ## Voices from Sub/Wave
 

@@ -23,7 +23,7 @@ function bool(name: string, fallback: boolean): boolean {
 }
 
 export type LlmProvider = 'none' | 'ollama' | 'openai' | 'anthropic';
-export type TtsEngine = 'piper' | 'subwave' | 'openai' | 'none';
+export type TtsEngine = 'piper' | 'kokoro' | 'subwave' | 'openai' | 'none';
 
 export function loadConfig() {
   const clipsDir = path.resolve(str('CLIPS_DIR', '/clips'));
@@ -70,6 +70,12 @@ export function loadConfig() {
       // Voice per clip type, e.g. "station-id=am_michael,promo=am_fenrir@0.95,
       // infomercial=pocket-tts:alba". Blank = built-in picks (see tts.ts).
       voices: str('TTS_VOICES', ''),
+      // Kokoro built into the all-in-one image (:aio). The lite image has no
+      // Kokoro, so TTS_ENGINE=kokoro there falls back to Piper with a warning.
+      kokoroPython: str('KOKORO_PYTHON', '/opt/kokoro/venv/bin/python'),
+      kokoroScript: str('KOKORO_SCRIPT', path.resolve('kokoro/speak.py')),
+      kokoroModel: str('KOKORO_MODEL', '/opt/kokoro/kokoro-v1.0.int8.onnx'),
+      kokoroVoicesFile: str('KOKORO_VOICES_FILE', '/opt/kokoro/voices-v1.0.bin'),
     },
     clips: {
       dir: clipsDir,

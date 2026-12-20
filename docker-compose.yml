@@ -34,7 +34,11 @@ services:
     #   - /dev/dri:/dev/dri
 
   ai-host:
-    build: ./ai-host
+    build:
+      context: ./ai-host
+      args:
+        # true = all-in-one build with Kokoro (~300 MB larger); then set TTS_ENGINE=kokoro.
+        INSTALL_KOKORO: ${INSTALL_KOKORO:-false}
     image: personal-tv-ai-host:local
     container_name: personal-tv-ai-host
     restart: unless-stopped
