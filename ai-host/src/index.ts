@@ -1,0 +1,81 @@
+// Entry point: runs a generation pass at start and then on an interval, and
+// serves a tiny status API:
+//   GET  /health    liveness
+//   GET  /status    settings summary, clip counts, last pass
+//   POST /generate  run a pass now
+// `--once` runs a single pass and exits (handy for testing).
+
+import http from 'node:http';
+import { loadConfig } from './config.js';
+import { createLlm } from './llm.js';
+import { createTts } from './tts.js';
+import { Station } from './station.js';
+
+const cfg = loadConfig();
+const llm = createLlm(cfg.llm);
+const tts = createTts(cfg.tts);
+const station = new Station(cfg, llm, tts);
+
+console.log(`[ai-host] ${cfg.station.name} · host ${cfg.host.name} · LLM ${llm.label} · TTS ${tts.label}`);
+console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? cfg.tunarr.url : 'sync off'}`);
+
+await station.store.load();
+
+if (process.argv.includes('--once')) {
+  const r = await station.pass();
+  console.log(JSON.stringify(r, null, 2));
+  process.exit(r.failures.length && !r.made.length ? 1 : 0);
+}
+
+function status() {
+  const counts: Record<string, number> = {};
+  for (const r of station.store.all()) counts[r.kind] = (counts[r.kind] ?? 0) + 1;
+  return {
+    station: cfg.station.name,
+    host: cfg.host.name,
+    llm: llm.label,
+    tts: tts.label,
+    tunarr: cfg.tunarr.sync ? cfg.tunarr.url : 'off',
+    clips: counts,
+    caps: station.caps(),
+    lastPass: station.lastPass,
+  };
+}
+
+const server = http.createServer((req, res) => {
+  const send = (code: number, body: unknown) => {
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body, null, 2));
+  };
+  if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true });
+  if (req.method === 'GET' && req.url === '/status') return send(200, status());
+  if (req.method === 'POST' && req.url === '/generate') {
+    station.pass().then(
+      (r) => send(200, r),
+      (err) => send(500, { error: (err as Error).message }),
+    );
+    return;
+  }
+  send(404, { error: 'not found' });
+});
+server.listen(cfg.http.port, () => console.log(`[ai-host] status API on :${cfg.http.port}`));
+
+const runPass = () =>
+  station.pass().catch((err) => console.error(`[station] pass crashed: ${(err as Error).stack}`));
+
+// Give Tunarr a moment to come up on a fresh `docker compose up`.
+setTimeout(runPass, 15_000);
+setInterval(runPass, Math.max(5, cfg.schedule.intervalMinutes) * 60_000);
+// Expired promos must leave the filler lists before their show starts, which
+// can fall between full passes, so check for them every 10 minutes.
+setInterval(async () => {
+  const removed = await station.store.prune(station.caps());
+  if (removed && cfg.tunarr.sync) await station.syncTunarr().catch((e) => console.warn(`[tunarr] ${e.message}`));
+}, 10 * 60_000);
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    server.close();
+    process.exit(0);
+  });
+}

@@ -1,1 +1,100 @@
-# personal-tv
+# Personal TV
+
+A self-hosted TV station built from your own movies and shows. [Tunarr](https://github.com/chrisbenincasa/tunarr) turns your Plex, Jellyfin or NAS library into live channels with a guide. The **AI host** in this repo keeps those channels' breaks stocked with short station IDs, promos for what's coming up, and gently absurd fake commercials, written by an LLM (or templates), voiced by a TTS engine and rendered to video with FFmpeg.
+
+The AI host is modeled on [SUB/WAVE](https://github.com/perminder-klair/subwave), the personal AI radio station: same idea of a persona-driven host, a pluggable LLM, an offline Piper voice, and templates when no model is set. See [CREDITS.md](CREDITS.md).
+
+```
+ Plex / Jellyfin / NAS ──▶ Tunarr ──▶ Plex Live TV, Jellyfin Live TV, web player, M3U
+                             ▲
+             filler lists    │ scans ./data/clips
+                             │
+                   AI host ──┘  LLM writes · TTS voices · FFmpeg renders
+                      ▲
+                      └── reads Tunarr's guide for promos
+```
+
+## Quick start
+
+```bash
+git clone https://github.com/SpeedRacer19/personal-tv && cd personal-tv
+cp .env.example .env        # set TZ, MEDIA_DIR, station name, AI settings
+docker compose up -d --build
+```
+
+- Tunarr: `http://<server>:8000`
+- AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
+
+With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
+
+| Filler list | What's in it | Length |
+| --- | --- | --- |
+| AI Host · Station IDs | "You're watching Channel Me" idents | 5–12 s |
+| AI Host · Promos | "Tonight at 8:00 PM on channel 5: Heat" | 8–20 s |
+| AI Host · Fake Commercials | Invented products from invented brands | up to `MAX_COMMERCIAL_SECONDS` (30 s) |
+
+Promos only cover programmes at least an hour away, and each one is deleted (and dropped from its filler list) before its show starts, so a promo never airs after the fact. Promos for one channel can air on any channel that uses the list, like real cross-promotion.
+
+## Set up the channels in Tunarr
+
+1. **Add your media.** In Tunarr, open **Sources** and add your Plex server (and Jellyfin if you use it). For files straight off the NAS, add a local source pointing at `/media/...`.
+2. **Create channels.** Use **Channels → New**, or the auto-create presets (movie channel, binge channel, genre channel, decade channel and more).
+3. **Use the filler lists for breaks.** Open a channel's schedule in the **Time Slots** or **Slot Editor** and add the AI Host filler lists to slots:
+   - **Head** or **Pre**: station IDs before shows.
+   - **Mid**: commercial breaks inside shows. Set the break interval (for example every 15 minutes) and a break length range (for example 1–2 minutes). This is where you keep commercials *limited*.
+   - **Post** or **Fallback**: promos and leftover time before the next slot.
+   Breaks only use a slot's spare time, so shows still start on the hour. For simple channels, the **Flex** tab uses filler to pad gaps.
+4. Tunarr picks filler as the channel plays, weighted and with a cooldown, so new clips join the rotation without rebuilding schedules.
+
+## Watch it
+
+**Plex (Live TV & DVR):** Plex → Settings → Live TV & DVR → Set Up Plex Tuner. If Tunarr isn't found automatically, enter `http://<server>:8000` by hand. When asked for a guide, choose XMLTV and use `http://<server>:8000/api/xmltv.xml`. Plex Pass is required for Live TV. Automatic discovery needs Tunarr on the host network (`network_mode: host`); entering the address by hand works with the default compose file. Tunarr notes that the Plex Windows desktop app has trouble with its streams ([tunarr#718](https://github.com/chrisbenincasa/tunarr/issues/718)); use the Plex web app there.
+
+**Jellyfin:** Dashboard → Live TV → add a tuner of type HDHomeRun at `http://<server>:8000`, then add an XMLTV guide provider at `http://<server>:8000/api/xmltv.xml`.
+
+**Plain web link:** open `http://<server>:8000` and use Tunarr's guide to watch any channel in the browser. Any IPTV player can use `http://<server>:8000/api/channels.m3u`.
+
+## Ratings and themes (kids, horror, holiday...)
+
+Plex and Jellyfin stay the source of truth for metadata; Tunarr copies it on each library scan and builds channels from **saved searches (Smart Collections)** assigned to schedule slots. Checked against Tunarr's search code, these filters exist:
+
+| You want | Tunarr filter | Comes from |
+| --- | --- | --- |
+| Movies at or under a rating | `rating IN ["G", "PG", "PG-13"]` | Plex/Jellyfin content rating |
+| A genre | `genre = "Horror"`, or `show_genre = "Animation"` for episodes of matching series | Plex/Jellyfin genres |
+| A collection or label | `tags = "Christmas Movies"`, `show_tags = "Holiday Specials"` | Plex/Jellyfin collections and Plex labels |
+| An era | `release_year between [1980, 1989]` | release year |
+| Studio, actor, director | `studio = "Pixar"`, `actor = "..."`, `director = "..."` | Plex/Jellyfin |
+
+Two limits to plan around:
+
+- **TV episodes carry no content rating in Tunarr** (the rating comes through for movies and shows, but there is no `show_rating` filter). For a kids-safe TV channel, put a label such as `Kids Safe` on the shows and filter with `show_tags = "Kids Safe"`.
+- **Themes like "holiday" aren't genres.** Use collections or labels for them.
+
+[Kometa](https://kometa.wiki) fits here: it builds Plex collections and labels from IMDb, TMDb, TVDB, Trakt and Letterboxd lists (for example a Christmas collection, or a `Kids Safe` label on everything rated G/PG/TV-Y/TV-G). Tunarr imports each collection as a tag on the next scan, and the saved search picks up new items on the next schedule generation, so the channel "sticks" as your library grows. Kometa isn't part of this compose file yet.
+
+## Settings
+
+All settings are environment variables in `.env`; [.env.example](.env.example) documents each one. The main ones:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `STATION_NAME`, `STATION_TAGLINE` | Channel Me | Shown and spoken in every clip |
+| `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
+| `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
+| `TTS_ENGINE` | `piper` | `piper` (offline), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
+| `KEEP_STATION_IDS` / `KEEP_COMMERCIALS` / `KEEP_PROMOS` | 6 / 12 / 8 | Clips kept per kind |
+| `MAX_COMMERCIAL_SECONDS` | 30 | Longest fake ad |
+| `GENERATE_EVERY_MINUTES` | 60 | Top-up interval |
+
+The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
+
+## Development
+
+```bash
+cd ai-host
+npm install
+npm test            # unit tests + an FFmpeg render test (needs ffmpeg on PATH)
+npm run typecheck
+CLIPS_DIR=./tmp-clips TUNARR_SYNC=false TTS_ENGINE=none npm run once
+```
