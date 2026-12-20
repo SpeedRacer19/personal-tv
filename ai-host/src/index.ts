@@ -3,15 +3,15 @@
 //   GET  /health    liveness
 //   GET  /status    settings summary, clip counts, last pass
 //   POST /generate  run a pass now
-//   GET  /clips     preview gallery of the clips (see gallery.ts)
 // `--once` runs a single pass and exits (handy for testing).
+// GET /clips is a preview gallery of the clips (see gallery.ts).
 
 import http from 'node:http';
+import { handleGallery } from './gallery.js';
 import { loadConfig } from './config.js';
 import { createLlm } from './llm.js';
 import { createTts } from './tts.js';
 import { Station } from './station.js';
-import { handleGallery } from './gallery.js';
 
 const cfg = loadConfig();
 const llm = createLlm(cfg.llm);
