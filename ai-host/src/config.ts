@@ -131,6 +131,12 @@ export function loadConfig() {
         .map((s) => Number(s.trim()))
         .filter((n) => Number.isFinite(n) && n > 0),
     },
+    plex: {
+      // Optional, for the System page's health checks (Live TV tuner address).
+      // Blank = use the Plex server Tunarr is connected to.
+      url: str('PLEX_URL', '').replace(/\/+$/, ''),
+      token: str('PLEX_TOKEN', ''),
+    },
     logos: {
       // Give channels without an icon a logo and keep auto logos current.
       auto: bool('LOGOS_AUTO', true),

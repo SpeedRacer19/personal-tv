@@ -8,6 +8,16 @@ export function systemHtml(brand: Brand): string {
   const body = `
 <div class="stats" id="stats"></div>
 <div id="banners"></div>
+<section class="card card-pad health" id="health">
+  <h2 class="section-title">Health checks <span class="count" id="hc-count"></span></h2>
+  <p class="hint lead">Looks for the setup problems that stop channels from playing: Tunarr's address and transcode folder, the clips folder, tuners and the DVR in Plex, logo links, the voice and the AI writer. It only reads; nothing is changed.</p>
+  <div id="hc-problems" class="hc-list"></div>
+  <details id="hc-fine-wrap" hidden><summary id="hc-fine-sum"></summary><div id="hc-fine" class="hc-list"></div></details>
+  <div class="actions">
+    <button id="hc-run" type="button" title="Run the checks again (GET /health/checks?refresh=1)">Check again</button>
+    <span class="status" id="hc-status">Checking…</span>
+  </div>
+</section>
 <section class="card card-pad tokens" id="tokens">
   <h2 class="section-title">AI token limits</h2>
   <p class="hint lead">Keep paid or metered AI APIs within a budget. When a limit is reached, clips use the built-in scripts and the programmer uses its built-in rules until the day or month resets. Tokens count what is sent plus what comes back. 0 means no limit.</p>
@@ -164,13 +174,52 @@ $('#tok-form').addEventListener('submit', (ev) => {
   saveTokens({ dailyTokens: $('#tok-daily').value, monthlyTokens: $('#tok-monthly').value, maxOutputTokens: $('#tok-reply').value });
 });
 $('#tok-reset').addEventListener('click', () => saveTokens({ reset: true }));
+const HC_ORDER = { bad: 0, warn: 1, info: 2, ok: 3, skip: 4 };
+const HC_WORD = { bad: 'Problem', warn: 'Check', info: 'Note', ok: 'OK', skip: 'Skipped' };
+function hcRow(c) {
+  const r = node('div', 'hc hc-' + c.status);
+  const head = node('div', 'hc-head');
+  head.append(node('span', 'dot ' + ({ ok: 'on', warn: 'warn', bad: 'err' }[c.status] || '')), node('span', 'hc-area', c.area), node('span', 'hc-title', c.title), node('span', 'pill' + (c.status === 'ok' ? ' on' : c.status === 'bad' ? ' err' : ''), HC_WORD[c.status] || c.status));
+  r.append(head, node('div', 'hc-detail', c.detail));
+  if (c.fix && c.status !== 'ok') { const f = node('div', 'hc-fix'); f.append(node('b', '', 'Fix: '), document.createTextNode(c.fix)); r.append(f); }
+  return r;
+}
+async function loadHealth(force) {
+  const btn = $('#hc-run');
+  btn.disabled = true;
+  $('#hc-status').textContent = 'Checking…';
+  try {
+    const r = await fetch('/health/checks' + (force ? '?refresh=1' : ''));
+    const h = await r.json();
+    if (!r.ok) throw new Error(h.error || r.statusText);
+    const checks = h.checks.slice().sort((a, b) => HC_ORDER[a.status] - HC_ORDER[b.status]);
+    const problems = checks.filter((c) => c.status === 'bad' || c.status === 'warn' || c.status === 'info');
+    const fine = checks.filter((c) => c.status === 'ok' || c.status === 'skip');
+    $('#hc-problems').replaceChildren(...(problems.length ? problems.map(hcRow) : [node('div', 'hc-allgood', 'Everything checked looks fine.')]));
+    $('#hc-fine').replaceChildren(...fine.map(hcRow));
+    $('#hc-fine-wrap').hidden = !fine.length;
+    $('#hc-fine-sum').textContent = h.summary.ok + ' passed' + (h.summary.skip ? ', ' + h.summary.skip + ' skipped' : '');
+    const card = $('#health');
+    card.classList.remove('tone-ok', 'tone-warn', 'tone-bad');
+    card.classList.add('tone-' + h.overall);
+    $('#hc-count').textContent = h.summary.bad ? h.summary.bad + ' problem' + (h.summary.bad > 1 ? 's' : '') : h.summary.warn ? h.summary.warn + ' to check' : 'All good';
+    $('#hc-status').textContent = 'Checked ' + fmt(h.checkedAt);
+  } catch (e) {
+    $('#hc-status').textContent = 'Could not run the checks: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('#hc-run').addEventListener('click', () => loadHealth(true));
 load();
 loadTokens();
+loadHealth(false);
 setInterval(() => { load(); loadTokens(); }, 30000);
+setInterval(() => loadHealth(false), 120000);
 </script>`;
   return page({
     title: 'System Overview',
-    sub: 'Tunarr sync, the writer and voice, and the clips on air.',
+    sub: 'Health checks, Tunarr sync, the writer and voice, and the clips on air.',
     active: 'system',
     brand,
     actions: `<span class="status" id="gen-status"></span><button class="primary" id="generate" title="Run a clip pass now (POST /generate)">Make clips now</button>`,
