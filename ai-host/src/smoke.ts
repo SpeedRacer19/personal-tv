@@ -1,13 +1,16 @@
 // Renders one clip of every look inside the built image, to prove the image's
-// FFmpeg supports every filter and expression render.ts uses. CI runs it:
+// FFmpeg supports every filter and expression render.ts and adrender.ts use,
+// and that the bundled fonts and resvg load. CI runs it:
 //   docker run --rm --entrypoint npx <image> tsx src/smoke.ts
 
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.js';
-import { FAKE_PRODUCTS, templates } from './scripts.js';
+import { templates, type CardScript } from './scripts.js';
 import { probeDuration, renderClip, run } from './render.js';
+import { renderAd } from './adrender.js';
+import { DEFAULT_STYLES, LOOK_IDS } from './clipstyles.js';
 import { makeBed } from './music.js';
 
 const cfg = loadConfig();
@@ -23,20 +26,23 @@ try {
   await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=400x600', '-frames:v', '1', poster]);
   await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=4', voice]);
 
-  const jobs = [
+  const jobs: { name: string; script: CardScript; art: boolean; plain?: boolean }[] = [
     { name: 'station-id', script: { ...templates.stationId(cfg, ['Heat']), ticker: ['Heat · Tonight at 8:00 PM · CH 5'] }, art: true },
     { name: 'promo', script: templates.promoCard(cfg, { title: 'Heat', when: 'Tonight at 8:00 PM', channelName: 'Action', channelNumber: 5 }), art: true },
-    ...[...new Set(FAKE_PRODUCTS.map((p) => p.format))].map((format) => ({
-      name: `ad-${format}`,
-      script: templates.commercial(cfg, FAKE_PRODUCTS.filter((p) => p.format !== format).map((p) => p.brand)),
+    ...LOOK_IDS.map((look) => ({
+      name: `ad-${look}`,
+      script: templates.commercial(cfg, [], Math.random, DEFAULT_STYLES.find((s) => s.look === look)!),
       art: false,
     })),
+    // The plain fallback look for commercials.
+    { name: 'ad-plain', script: templates.commercial(cfg, []), art: false, plain: true },
   ];
   for (const job of jobs) {
     const bed = path.join(dir, `${job.name}.wav`);
     await makeBed(job.script.kind, 14, bed, path.join(dir, 'no-music'));
     const out = path.join(dir, `${job.name}.mp4`);
-    const { seconds } = await renderClip(cfg.clips, {
+    const render = job.script.kind === 'commercial' && !job.plain ? renderAd : renderClip;
+    const { seconds } = await render(cfg.clips, {
       script: job.script,
       stationName: 'Smoke TV',
       voicePath: voice,

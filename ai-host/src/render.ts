@@ -119,13 +119,34 @@ export type RenderInput = {
   outPath: string;
 };
 
+/** Filter chains ending in [a]: the voice (from 0.6 s) over the bed, ducked by a sidechain. */
+export function audioChains(voiceIdx: number, bedIdx: number, D: number): string[] {
+  const chains: string[] = [];
+  const fit = `aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${D}`;
+  if (voiceIdx >= 0 && bedIdx >= 0) {
+    chains.push(`[${voiceIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=600|600,apad,atrim=0:${D},volume=1.5,asplit=2[vo][sc]`);
+    chains.push(`[${bedIdx}:a]${fit},volume=1.1[bed]`);
+    chains.push(`[bed][sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=400[duck]`);
+    chains.push(`[vo][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.9[a]`);
+  } else if (voiceIdx >= 0) {
+    chains.push(`[${voiceIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=600|600,apad,atrim=0:${D},volume=1.5,alimiter=limit=0.9[a]`);
+  } else if (bedIdx >= 0) {
+    chains.push(`[${bedIdx}:a]${fit},volume=1.8,alimiter=limit=0.9[a]`);
+  } else {
+    chains.push(`anullsrc=r=48000:cl=stereo,atrim=0:${D}[a]`);
+  }
+  return chains;
+}
+
 export async function renderClip(cfg: Config['clips'], input: RenderInput, rand = Math.random): Promise<{ seconds: number }> {
   const { script } = input;
   const voiceSeconds = input.voicePath ? await probeDuration(input.voicePath) : 0;
   const D = clipSeconds(script.kind, voiceSeconds, cfg.maxCommercialSeconds);
   const W = cfg.width;
   const H = cfg.height;
-  const look = lookFor(script, rand);
+  const base = lookFor(script, rand);
+  const accent = script.accent && /^#[0-9a-f]{6}$/i.test(script.accent) ? `0x${script.accent.slice(1)}` : null;
+  const look = accent && script.kind !== 'commercial' ? { ...base, accent, palette: [base.palette[0], base.palette[1], accent] as [string, string, string] } : base;
   const s = (n: number) => Math.round((n * H) / 1080);
   const f2 = (n: number) => n.toFixed(2);
 
@@ -355,19 +376,7 @@ export async function renderClip(cfg: Config['clips'], input: RenderInput, rand 
     );
 
     // ---- audio -------------------------------------------------------------
-    const fit = `aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:${D}`;
-    if (voiceIdx >= 0 && bedIdx >= 0) {
-      chains.push(`[${voiceIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=600|600,apad,atrim=0:${D},volume=1.5,asplit=2[vo][sc]`);
-      chains.push(`[${bedIdx}:a]${fit},volume=1.1[bed]`);
-      chains.push(`[bed][sc]sidechaincompress=threshold=0.03:ratio=8:attack=15:release=400[duck]`);
-      chains.push(`[vo][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.9[a]`);
-    } else if (voiceIdx >= 0) {
-      chains.push(`[${voiceIdx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=600|600,apad,atrim=0:${D},volume=1.5,alimiter=limit=0.9[a]`);
-    } else if (bedIdx >= 0) {
-      chains.push(`[${bedIdx}:a]${fit},volume=1.8,alimiter=limit=0.9[a]`);
-    } else {
-      chains.push(`anullsrc=r=48000:cl=stereo,atrim=0:${D}[a]`);
-    }
+    chains.push(...audioChains(voiceIdx, bedIdx, D));
 
     args.push(
       '-filter_complex', chains.join(';'),

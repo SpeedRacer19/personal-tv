@@ -44,6 +44,17 @@ const MOODS: Record<ClipKind, Mood[]> = {
   ],
 };
 
+/** Beds for the commercial looks (adart.ts names one per look). */
+export const NAMED_MOODS: Record<string, Mood> = {
+  synth80s: { bpm: 132, minor: false, semitones: 2, drums: true, arp: true },
+  hype: { bpm: 128, minor: false, semitones: 7, drums: true, arp: true },
+  calm: { bpm: 84, minor: false, semitones: 5, drums: false, arp: true },
+  luxe: { bpm: 72, minor: true, semitones: -3, drums: false, arp: false },
+  minimal: { bpm: 100, minor: false, semitones: 0, drums: false, arp: true },
+  folksy: { bpm: 108, minor: false, semitones: -5, drums: true, arp: false },
+  serious: { bpm: 92, minor: true, semitones: -2, drums: true, arp: false },
+};
+
 // Chord roots (Hz, around C3) for two four-bar progressions: I–V–vi–IV and i–VI–III–VII.
 const MAJOR = [
   [261.63, 329.63, 392.0],
@@ -96,6 +107,8 @@ export async function makeBed(
   outPath: string,
   musicDir: string,
   rand = Math.random,
+  /** A NAMED_MOODS key for the generated bed. */
+  moodName?: string,
 ): Promise<'music' | 'generated'> {
   const tracks = await listMusic(musicDir);
   const fadeOut = Math.max(0, seconds - 1.2).toFixed(2);
@@ -116,7 +129,7 @@ export async function makeBed(
     }
   }
   const moods = MOODS[kind];
-  const mood = moods[Math.floor(rand() * moods.length)]!;
+  const mood = (moodName && NAMED_MOODS[moodName]) || moods[Math.floor(rand() * moods.length)]!;
   const expr = bedExpression(mood);
   await run('ffmpeg', [
     '-y', '-hide_banner', '-loglevel', 'error',
