@@ -26,12 +26,13 @@ Already running Tunarr somewhere else (for example the Unraid app)? Leave off `-
 
 - Tunarr: `http://<server>:8000`
 - AI host status: `http://<server>:8090/status` (`POST /generate` runs a pass now)
+- Clip gallery: `http://<server>:8090/clips`, to watch every clip the host has made
 
 With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offline. Within a minute the AI host makes its first clips, creates a local media source called **AI Host Clips** in Tunarr, and keeps three filler lists up to date:
 
 | Filler list | What's in it | Length |
 | --- | --- | --- |
-| AI Host · Station IDs | "You're watching Channel Me" idents | 5–12 s |
+| AI Host · Station IDs | "You're watching Jaeger Picture Show" idents | 5–12 s |
 | AI Host · Promos | "Tonight at 8:00 PM on channel 5: Heat" | 8–20 s |
 | AI Host · Fake Commercials | Invented products from invented brands | up to `MAX_COMMERCIAL_SECONDS` (30 s) |
 
@@ -118,13 +119,22 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `STATION_NAME`, `STATION_TAGLINE` | Channel Me | Shown and spoken in every clip |
+| `STATION_NAME`, `STATION_TAGLINE` | Jaeger Picture Show | Shown and spoken in every clip |
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
 | `TTS_ENGINE` | `piper` | `piper` (offline), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
 | `KEEP_STATION_IDS` / `KEEP_COMMERCIALS` / `KEEP_PROMOS` | 6 / 12 / 8 | Clips kept per kind |
 | `MAX_COMMERCIAL_SECONDS` | 30 | Longest fake ad |
 | `GENERATE_EVERY_MINUTES` | 60 | Top-up interval |
+| `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
+| `CLIP_ARTWORK` | `true` | Promos show the title's poster over its backdrop; station IDs use a backdrop of something coming up. Art comes from Tunarr, which gets it from Plex/Jellyfin |
+
+### What the clips look like
+
+- **Station IDs**: station name, tagline, a drifting backdrop of an upcoming title, and an "UP NEXT" ticker with times and channel numbers.
+- **Promos**: the title's poster slides in over its backdrop, with "COMING UP", the air time and a `CH 5 · ACTION MOVIES` bug.
+- **Fake commercials**: six formats, each with its own look and voice: infomercial (flashing price, fake phone number), luxury (serif, black and gold), retro 80s (neon grid), pharma (side effects race along the bottom), tech launch (minimal), and local business (fake address).
+- Music sits under the voice and ducks while the host speaks. If an OpenAI-compatible voice fails (bad or missing key), the built-in Piper voice takes over, so clips are never silent.
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
 

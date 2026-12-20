@@ -3,6 +3,7 @@
 //   GET  /health    liveness
 //   GET  /status    settings summary, clip counts, last pass
 //   POST /generate  run a pass now
+//   GET  /clips     preview gallery of the clips (see gallery.ts)
 // `--once` runs a single pass and exits (handy for testing).
 
 import http from 'node:http';
@@ -10,6 +11,7 @@ import { loadConfig } from './config.js';
 import { createLlm } from './llm.js';
 import { createTts } from './tts.js';
 import { Station } from './station.js';
+import { handleGallery } from './gallery.js';
 
 const cfg = loadConfig();
 const llm = createLlm(cfg.llm);
@@ -48,6 +50,13 @@ const server = http.createServer((req, res) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
   };
+  if (req.url?.startsWith('/clips')) {
+    handleGallery(req, res, station.store, cfg.clips.dir, cfg.station.name, cfg.station.timezone).then(
+      (handled) => handled || send(404, { error: 'not found' }),
+      (err) => send(500, { error: (err as Error).message }),
+    );
+    return;
+  }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true });
   if (req.method === 'GET' && req.url === '/status') return send(200, status());
   if (req.method === 'POST' && req.url === '/generate') {

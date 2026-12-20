@@ -25,7 +25,18 @@ export function createTts(cfg: Config['tts']): Tts {
         console.warn('[tts] TTS_ENGINE=openai needs TTS_API_KEY for OpenAI; using the built-in Piper voice instead');
         return createTts({ ...cfg, engine: 'piper' });
       }
-      return { label: `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice})`, speak: (t, o) => openaiSpeak(cfg, t, o) };
+      return {
+        label: `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice}), Piper fallback`,
+        // A clip should never go out silent: if the speech server fails, use Piper.
+        speak: async (t, o) => {
+          try {
+            return await openaiSpeak(cfg, t, o);
+          } catch (err) {
+            console.warn(`[tts] speech server failed (${(err as Error).message.slice(0, 160)}); using Piper`);
+            return piperSpeak(cfg, t, o);
+          }
+        },
+      };
     default:
       return { label: 'none (silent clips)', speak: async () => null };
   }

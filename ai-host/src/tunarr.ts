@@ -4,6 +4,7 @@
 //   - mirrors each folder into a filler list Tunarr channels can use,
 //   - reads the guide so promos can name real upcoming programmes.
 
+import { writeFile } from 'node:fs/promises';
 import type { Config } from './config.js';
 import type { ClipKind } from './scripts.js';
 
@@ -40,6 +41,8 @@ type ContentProgram = {
 
 export type GuideProgram = {
   type: string;
+  /** Tunarr's program id, used for artwork. */
+  id?: string;
   start: number;
   stop: number;
   title?: string;
@@ -47,6 +50,7 @@ export type GuideProgram = {
     type?: string;
     title?: string;
     summary?: string | null;
+    year?: number | null;
     show?: { title?: string };
   };
 };
@@ -178,6 +182,32 @@ export class TunarrClient {
       }
     }
     return counts;
+  }
+
+  /**
+   * Downloads a program's artwork (poster, fanart...) to outPath. Tunarr serves
+   * it from Plex/Jellyfin. Returns null when there is none or it isn't an image.
+   */
+  async artwork(programId: string, type: string, fallbacks: string[], outPath: string): Promise<string | null> {
+    const q = fallbacks.length ? `?fallbackArtworkTypes=${fallbacks.map(encodeURIComponent).join(',')}` : '';
+    const headers: Record<string, string> = {};
+    if (this.cfg.user && this.cfg.password) {
+      headers.Authorization = `Basic ${Buffer.from(`${this.cfg.user}:${this.cfg.password}`).toString('base64')}`;
+    }
+    try {
+      const res = await this.fetchImpl(
+        `${this.cfg.url}/api/programs/${encodeURIComponent(programId)}/artwork/${encodeURIComponent(type)}${q}`,
+        { headers, redirect: 'follow', signal: AbortSignal.timeout(20_000) },
+      );
+      const ctype = res.headers.get('content-type') ?? '';
+      if (!res.ok || !ctype.startsWith('image/')) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length < 1024 || buf.length > 25 * 1024 * 1024) return null;
+      await writeFile(outPath, buf);
+      return outPath;
+    } catch {
+      return null;
+    }
   }
 
   async guide(from: Date, to: Date): Promise<GuideChannel[]> {

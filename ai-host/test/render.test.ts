@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { clipSeconds, probeDuration, renderClip, run, wrap } from '../src/render.js';
 import { loadConfig } from '../src/config.js';
-import { templates } from '../src/scripts.js';
+import { FAKE_PRODUCTS, templates } from '../src/scripts.js';
+import { makeBed } from '../src/music.js';
 
 test('clipSeconds keeps each kind within its limits', () => {
   assert.equal(clipSeconds('station-id', 0, 30), 7);
@@ -35,6 +36,52 @@ test('renders a voiced clip with video and audio of the expected length', async 
     assert.ok(Math.abs(d - seconds) < 0.2, `duration ${d}`);
     const streams = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', out]);
     assert.deepEqual(streams.trim().split('\n').sort(), ['audio', 'video']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('renders a promo with backdrop, poster, music bed and voice', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'render-art-'));
+  try {
+    const cfg = loadConfig();
+    cfg.clips.width = 640;
+    cfg.clips.height = 360;
+    const back = path.join(dir, 'back.png');
+    const poster = path.join(dir, 'poster.png');
+    const voice = path.join(dir, 'v.wav');
+    const bed = path.join(dir, 'bed.wav');
+    await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720', '-frames:v', '1', back]);
+    await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=400x600', '-frames:v', '1', poster]);
+    await run('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=7', voice]);
+    assert.equal(await makeBed('promo', 12, bed, path.join(dir, 'no-music')), 'generated');
+    const script = templates.promoCard(cfg, { title: 'Heat', when: 'Tonight at 8:00 PM', channelName: 'Action', channelNumber: 5 });
+    const out = path.join(dir, 'promo.mp4');
+    const { seconds } = await renderClip(cfg.clips, {
+      script, stationName: 'Test TV', voicePath: voice, bedPath: bed, backdropPath: back, posterPath: poster, outPath: out,
+    });
+    assert.ok(Math.abs((await probeDuration(out)) - seconds) < 0.2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('every ad format renders', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'render-ads-'));
+  try {
+    const cfg = loadConfig();
+    cfg.clips.width = 320;
+    cfg.clips.height = 180;
+    cfg.clips.maxCommercialSeconds = 12;
+    const seen = new Set<string>();
+    for (const p of FAKE_PRODUCTS) {
+      if (seen.has(p.format)) continue;
+      seen.add(p.format);
+      const script = templates.commercial(cfg, FAKE_PRODUCTS.filter((x) => x !== p).map((x) => x.brand));
+      assert.equal(script.format, p.format);
+      await renderClip(cfg.clips, { script, stationName: 'T', voicePath: null, outPath: path.join(dir, `${p.format}.mp4`) });
+    }
+    assert.equal(seen.size, 6);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
