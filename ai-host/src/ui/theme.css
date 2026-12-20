@@ -209,3 +209,7 @@ pre.raw { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consola
   .moodline { flex-basis: 100%; order: 5; }
   .actions label.check { margin-left: 0 !important; }
 }
+
+/* ---------- programmer: holidays (PR 10) ---------- */
+h2.sec { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 32px 0 8px; }
+.holiday-now { color: var(--accent); font-size: 13px; margin-top: 8px; }
