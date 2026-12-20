@@ -21,7 +21,7 @@ const cfg = loadConfig();
 const llm = createLlm(cfg.llm);
 const tts = createTts(cfg.tts);
 const station = new Station(cfg, llm, tts);
-const programmer = new Programmer(cfg, llm, station.tunarr, undefined, Math.random, new IntroMaker(cfg, llm, tts));
+const programmer = new Programmer(cfg, llm, station.tunarr, undefined, Math.random, new IntroMaker(cfg, llm, tts, station.tunarr));
 const programmerHttp = programmerRoutes(programmer);
 
 console.log(`[ai-host] ${cfg.station.name} · host ${cfg.host.name} · LLM ${llm.label} · TTS ${tts.label}`);

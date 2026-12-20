@@ -312,6 +312,7 @@ export class Programmer {
       const film = entries[first]!.film;
       const subject: IntroSubject = {
         film,
+        programId: entries[first]!.id,
         start: items[first]!.start,
         channelName: channel.name,
         channelNumber: channel.number,
