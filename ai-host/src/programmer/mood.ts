@@ -89,31 +89,95 @@ export type MoodProfile = {
   avoidTerms: string[];
   years: [number, number][];
   words: string[];
+  /** Genres the mood names outright ("comedy", "westerns"): canonical lowercase names. */
+  namedGenres: string[];
+  /** Genres the mood rules out ("no horror"). */
+  negatedGenres: string[];
+};
+
+// Words that name a genre outright, mapped to a canonical name. Unlike the
+// vocabulary above (moods that lean towards genres), these are taken as the
+// channel's genre when "mood words as rules" is on.
+const GENRE_WORDS: Record<string, string> = {
+  comedy: 'comedy', comedies: 'comedy',
+  horror: 'horror',
+  thriller: 'thriller', thrillers: 'thriller',
+  western: 'western', westerns: 'western',
+  documentary: 'documentary', documentaries: 'documentary',
+  animation: 'animation', animated: 'animation', cartoon: 'animation', cartoons: 'animation',
+  'sci-fi': 'science fiction', scifi: 'science fiction',
+  romance: 'romance', romances: 'romance', 'rom-com': 'romance', 'rom-coms': 'romance',
+  action: 'action',
+  drama: 'drama', dramas: 'drama',
+  musical: 'music', musicals: 'music',
+  war: 'war',
+  crime: 'crime',
+  mystery: 'mystery', mysteries: 'mystery',
+  fantasy: 'fantasy',
+  family: 'family',
+  adventure: 'adventure', adventures: 'adventure',
+  noir: 'crime',
+};
+
+// What each canonical genre matches in Plex/Jellyfin/TMDb genre names.
+const GENRE_ALIASES: Record<string, string[]> = {
+  'science fiction': ['science fiction', 'sci-fi'],
+  music: ['music', 'musical'],
+  animation: ['animation', 'anime'],
+  war: ['war'],
+};
+
+export function genreMatches(filmGenres: string[], canonical: string): boolean {
+  const aliases = GENRE_ALIASES[canonical] ?? [canonical];
+  return filmGenres.some((g) => {
+    const low = g.toLowerCase();
+    // "War" must not match "Star Wars"-style words, so compare whole words.
+    return aliases.some((a) => low === a || new RegExp(`(^|[^a-z])${a.replace(/[-]/g, '\\-')}([^a-z]|$)`).test(low));
+  });
+}
+
+const DECADE_WORDS: Record<string, number> = {
+  twenties: 1920, thirties: 1930, forties: 1940, fifties: 1950,
+  sixties: 1960, seventies: 1970, eighties: 1980, nineties: 1990,
 };
 
 export function readMood(mood: string): MoodProfile {
-  const p: MoodProfile = { want: new Map(), avoid: new Set(), terms: [], avoidTerms: [], years: [], words: [] };
-  const text = mood.toLowerCase();
-  // Decades: "80s", "1980s", "'90s".
-  for (const m of text.matchAll(/\b(?:'|19|20)?(\d)0s\b/g)) {
-    const d = Number(m[1]);
-    const full = m[0].startsWith('20') || (m[0].length <= 4 && d <= 2) ? 2000 + d * 10 : 1900 + d * 10;
-    p.years.push([full, full + 9]);
+  const p: MoodProfile = { want: new Map(), avoid: new Set(), terms: [], avoidTerms: [], years: [], words: [], namedGenres: [], negatedGenres: [] };
+  const text = mood.toLowerCase().replace(/[\u2018\u2019]/g, "'");
+  const addYears = (from: number) => {
+    if (!p.years.some(([a]) => a === from)) p.years.push([from, from + 9]);
+  };
+  // Decades: "80s", "80's", "'80s", "1980s", "1980's", "eighties".
+  for (const m of text.matchAll(/(?:^|[^0-9])(19|20)?(\d)0'?s\b/g)) {
+    const d = Number(m[2]);
+    const century = m[1] ? Number(m[1]) * 100 : d <= 2 ? 2000 : 1900;
+    addYears(century + d * 10);
   }
+  for (const [w, from] of Object.entries(DECADE_WORDS)) if (new RegExp(`\\b${w}\\b`).test(text)) addYears(from);
+
+  const named = (g: string, negated: boolean) => {
+    const list = negated ? p.negatedGenres : p.namedGenres;
+    if (!list.includes(g)) list.push(g);
+  };
+  if (/science[ -]fiction/.test(text)) named('science fiction', /\b(no|not|without|nothing)\s+science[ -]fiction/.test(text));
+
   const tokens = text.replace(/[^a-z0-9\-\s']/g, ' ').split(/\s+/).filter(Boolean);
   let negate = 0; // words left in the current "no ..." phrase
   for (const raw of tokens) {
-    const w = raw.replace(/^'|'$/g, '');
+    const w = raw.replace(/^'|'s?$/g, '');
     if (NEGATORS.has(w)) {
       negate = 3;
       continue;
     }
+    const genre = GENRE_WORDS[w];
+    if (genre) named(genre, negate > 0);
     const hint = VOCAB[w] ?? VOCAB[w.replace(/s$/, '')];
     if (negate > 0) {
       negate--;
-      if (hint) {
-        hint.genres?.forEach((g) => p.avoid.add(g.toLowerCase()));
-        p.avoidTerms.push(...(hint.terms ?? []));
+      if (hint || genre) {
+        hint?.genres?.forEach((g) => p.avoid.add(g.toLowerCase()));
+        if (genre) p.avoid.add(genre);
+        p.avoidTerms.push(...(hint?.terms ?? []));
         negate = 0;
       } else if (w.length > 3) p.avoidTerms.push(w);
       continue;
@@ -132,10 +196,46 @@ export function readMood(mood: string): MoodProfile {
   return p;
 }
 
+export type MoodRules = { years: [number, number][]; genres: string[]; notGenres: string[] };
+
+/**
+ * The parts of a mood that are firm enough to be rules: decades it names
+ * ("80s") and genres it names outright ("comedy", "no horror"). Soft words
+ * like "cozy" or "classic" only steer the ranking.
+ */
+export function moodRules(p: MoodProfile, opts: { yearsSetByPlan: boolean }): MoodRules {
+  // "classic"/"modern" also add year ranges, but only decades count as rules.
+  const decades = p.years.filter(([a, b]) => b - a === 9);
+  return {
+    years: opts.yearsSetByPlan ? [] : decades,
+    genres: p.namedGenres.filter((g) => !p.negatedGenres.includes(g)),
+    notGenres: p.negatedGenres,
+  };
+}
+
+/** Why a film breaks the mood's rules, or null. */
+export function moodBreak(f: Film, r: MoodRules): string | null {
+  if (r.years.length && (f.year === null || !r.years.some(([a, b]) => f.year! >= a && f.year! <= b))) return 'mood era';
+  if (r.genres.length && !r.genres.some((g) => genreMatches(f.genres, g))) return 'mood genre';
+  if (r.notGenres.some((g) => genreMatches(f.genres, g))) return 'mood genre';
+  return null;
+}
+
+export function describeMoodRules(r: MoodRules): string[] {
+  const out: string[] = [];
+  if (r.years.length) out.push(r.years.map(([a, b]) => `${a}\u2013${b}`).join(' or '));
+  if (r.genres.length) out.push(r.genres.map(cap).join(' or '));
+  if (r.notGenres.length) out.push(`no ${r.notGenres.map(cap).join(', ')}`);
+  return out;
+}
+
+const cap = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+
 /** How well a film fits the mood. 0 = no signal either way. */
 export function moodScore(f: Film, p: MoodProfile): number {
   let s = 0;
   const genres = f.genres.map((g) => g.toLowerCase());
+  for (const g of p.namedGenres) if (genreMatches(f.genres, g)) s += 3;
   for (const g of genres) {
     s += p.want.get(g) ?? 0;
     // A genre the mood names directly ("horror") counts even without the vocabulary.

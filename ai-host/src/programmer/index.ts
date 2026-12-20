@@ -9,7 +9,7 @@ import type { Llm } from '../llm.js';
 import type { ManualLineupItem, TunarrChannel, TunarrClient } from '../tunarr.js';
 import { aiPick } from './ai.js';
 import { loadCatalog, ruleBreak, type Catalog, type Film } from './catalog.js';
-import { flowOrder, moodScore, readMood } from './mood.js';
+import { describeMoodRules, flowOrder, moodBreak, moodRules, moodScore, readMood } from './mood.js';
 import { PlanStore, type Plan, type PlannedItem } from './plans.js';
 import { IntroMaker, type IntroSubject } from './intros.js';
 
@@ -28,6 +28,10 @@ export type BuildResult = {
   lineup: ManualLineupItem[];
   startTime: number;
   notes: string[];
+  /** Mood words applied as rules, e.g. ["1980\u20131989", "Comedy"]. */
+  moodRules: string[];
+  /** When the next scheduled rebuild replaces this lineup (null = manual). */
+  nextRebuildAt: number | null;
 };
 
 export class Programmer {
@@ -84,10 +88,18 @@ export class Programmer {
       if (at > now || now - at > HISTORY_KEEP_MS) delete state.history[id];
     }
 
+    // Decades and genres the mood names are rules too (unless switched off), so
+    // "80s comedy" never drifts into a 1958 musical.
+    const mood = readMood(plan.mood);
+    const mRules = plan.moodRules
+      ? moodRules(mood, { yearsSetByPlan: plan.yearFrom !== null || plan.yearTo !== null })
+      : { years: [], genres: [], notGenres: [] };
+    const moodRuleText = describeMoodRules(mRules);
+
     const excluded: Record<string, number> = {};
     const eligible: Film[] = [];
     for (const f of catalog.films) {
-      const why = ruleBreak(f, plan);
+      const why = ruleBreak(f, plan) ?? moodBreak(f, mRules);
       if (why) excluded[why] = (excluded[why] ?? 0) + 1;
       else eligible.push(f);
     }
@@ -97,7 +109,7 @@ export class Programmer {
     if (!eligible.length) {
       throw new Error(
         catalog.films.length
-          ? 'No movies or shows pass this channel\u2019s rules. Loosen the rating, genre, label or year limits.'
+          ? `No movies or shows pass this channel\u2019s rules${moodRuleText.length ? ` and the mood (${moodRuleText.join(', ')})` : ''}. Loosen the limits${moodRuleText.length ? ', reword the mood, or switch off "Mood words are rules"' : ''}.`
           : 'Tunarr returned no movies or shows. Check that a Plex/Jellyfin library is added and scanned in Tunarr.',
       );
     }
@@ -114,16 +126,20 @@ export class Programmer {
     // (each return ranks lower, so in a mixed channel shows come back about daily).
     const maxCopies = (f: Film) => (f.kind === 'show' ? Math.max(1, Math.ceil((f.episodes?.length ?? 1) / blockSize(f))) : 1);
 
-    const mood = readMood(plan.mood);
     const score = new Map(eligible.map((f) => [f.id, moodScore(f, mood)]));
     const sc = (f: Film) => score.get(f.id) ?? 0;
+    // Only titles that fit the mood fill the lineup. If the mood gives any signal,
+    // titles scoring zero or below stay out, even if that leaves the lineup short.
+    const fits = eligible.filter((f) => sc(f) > 0);
+    const onMood = fits.length ? fits : eligible;
+    if (fits.length && fits.length < eligible.length) excluded['off mood'] = eligible.length - fits.length;
 
     // Rank: mood fit plus jitter; movies still in cooldown go to the back; a
     // show's later blocks rank a little lower each time.
     const cooldownMs = plan.cooldownDays * 86_400_000;
     const cooling = (f: Film) =>
       f.kind === 'movie' && state.history[f.id] !== undefined && now - state.history[f.id]! < cooldownMs;
-    const ranked = eligible
+    const ranked = onMood
       .flatMap((f) => Array.from({ length: maxCopies(f) }, (_, c) => ({ f, k: sc(f) + this.rand() * 2.5 - c * (hours >= 24 ? 72 / hours : 3) })))
       .sort((a, b) => Number(cooling(a.f)) - Number(cooling(b.f)) || b.k - a.k)
       .map((x) => x.f);
@@ -182,7 +198,9 @@ export class Programmer {
 
     const totalMs = picks.reduce((s, f) => s + slot(f), 0);
     if (totalMs < targetMs) {
-      notes.push(`Only ${Math.round(totalMs / 3_600_000)}h of eligible programmes, so Tunarr will loop them to fill time.`);
+      notes.push(
+        `Only ${Math.round(totalMs / 3_600_000)}h of programmes fit the mood and rules, so the lineup is shorter than ${hours}h and Tunarr will repeat it from the top. Nothing off-mood was added.`,
+      );
     }
 
     // Shows pick up where they left off: after the last episode that aired.
@@ -238,12 +256,32 @@ export class Programmer {
 
     // Host intros are rendered only when writing; a preview just says where they'd go.
     let introFiles: Set<string> | null = null;
-    const introCount = plan.intros && this.intros ? this.cfg.programmer.introsPerBuild : 0;
-    if (introCount > 0) {
-      const slots = introSlots(entries, lineup, plan.padMinutes).slice(0, introCount);
+    // Only a channel switched on (with scheduled rebuilds on) gets rebuilt automatically.
+    const nextRebuildAt = plan.enabled && this.cfg.programmer.enabled ? nextDueMoment(plan, now) : null;
+    const setting = this.cfg.programmer.introsPerBuild;
+    if (plan.intros && this.intros && setting !== 0) {
+      const all = introSlots(entries, lineup, plan.padMinutes);
+      const blockStart = (b: number) => items[entries.findIndex((e) => e.block === b)]!.start;
+      // Features after the next rebuild never air (that rebuild replaces them),
+      // so by default only those before it, plus a margin, get an intro.
+      const slots =
+        setting === 'auto'
+          ? all.filter((b) => nextRebuildAt === null || blockStart(b) < nextRebuildAt + 3 * 3_600_000)
+          : all.slice(0, setting);
+      const features = new Set(entries.map((e) => e.block)).size;
+      const why =
+        setting === 'auto'
+          ? nextRebuildAt !== null && slots.length < features
+            ? ` The other ${features - slots.length} come after the next rebuild (${describeTime(nextRebuildAt)}), which replaces them before they air.`
+            : ''
+          : slots.length < features
+            ? ` Capped at ${setting} by PROGRAMMER_INTROS_PER_BUILD.`
+            : '';
+      if (all.length < features && padMs) notes.push(`${features - all.length} feature(s) have no break long enough before them for an intro.`);
       if (!opts.write) {
-        if (slots.length) notes.push(`The host will introduce ${slots.length} feature(s) when this is written to Tunarr.`);
+        if (slots.length) notes.push(`The host will introduce ${slots.length} of ${features} features when this is written to Tunarr.${why}`);
       } else if (slots.length) {
+        if (why) notes.push(`Host intros for ${slots.length} of ${features} features.${why}`);
         try {
           const made = await this.makeIntros(channel, entries, items, slots, notes);
           introFiles = new Set([...made.values()].map((m) => m.file));
@@ -293,6 +331,8 @@ export class Programmer {
       lineup,
       startTime,
       notes,
+      moodRules: moodRuleText,
+      nextRebuildAt,
     };
   }
 
@@ -467,6 +507,19 @@ export function lastDueMoment(plan: Plan, now: number): number | null {
     if (d.getTime() > now) d.setDate(d.getDate() - 7);
   }
   return d.getTime();
+}
+
+/** The next scheduled rebuild after `now`, or null for manual. */
+export function nextDueMoment(plan: Plan, now: number): number | null {
+  const last = lastDueMoment(plan, now);
+  if (last === null) return null;
+  const d = new Date(last);
+  d.setDate(d.getDate() + (plan.refresh === 'weekly' ? 7 : 1));
+  return d.getTime();
+}
+
+function describeTime(ms: number): string {
+  return new Date(ms).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
 export function isDue(plan: Plan, lastRunAt: number | undefined, now: number): boolean {
