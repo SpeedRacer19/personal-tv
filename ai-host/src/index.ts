@@ -29,6 +29,8 @@ console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? c
 
 await station.store.load();
 await programmer.plans.load();
+await programmer.holidays.load();
+station.holidays = programmer.holidays;
 // Read the library in the background so the page has it when first opened.
 void programmer.getCatalog().catch((err) => console.warn(`[programmer] library read failed: ${(err as Error).message}`));
 

@@ -1,6 +1,7 @@
 // One generation pass: prune stale clips, work out what is short, write,
 // voice and render new clips, then hand the folders to Tunarr.
 
+import { holidayAt, type HolidayStore, type Occurrence } from './holidays.js';
 import path from 'node:path';
 import { unlink } from 'node:fs/promises';
 import crypto from 'node:crypto';
@@ -25,7 +26,7 @@ export type PassResult = {
   tunarr: { synced: boolean; counts?: Record<ClipKind, number>; error?: string };
 };
 
-type Job = { kind: 'station-id' } | { kind: 'commercial' } | { kind: 'promo'; subject: PromoCandidate };
+type Job = { kind: 'station-id'; holiday?: Occurrence } | { kind: 'commercial' } | { kind: 'promo'; subject: PromoCandidate };
 
 export class Station {
   readonly store: ClipStore;
@@ -34,6 +35,8 @@ export class Station {
   lastPass: PassResult | null = null;
   private upcoming: Upcoming[] = [];
   private running: Promise<PassResult> | null = null;
+  /** The holiday list, for day-of greeting IDs (set by index.ts). */
+  holidays: HolidayStore | null = null;
 
   constructor(
     readonly cfg: Config,
@@ -134,7 +137,19 @@ export class Station {
       }
     }
 
+    // On a holiday's day(s), a few extra IDs carry its greeting; they expire when it ends.
+    const greetings: Job[] = [];
+    const per = this.cfg.clips.holidayStationIds;
+    if (this.holidays && per > 0) {
+      for (const occ of holidayAt(this.holidays.all(), now).today) {
+        if (!occ.holiday.greeting) continue;
+        const have = this.store.all().filter((r) => r.occasion === occasionKey(occ)).length;
+        for (let i = have; i < per; i++) greetings.push({ kind: 'station-id', holiday: occ });
+      }
+    }
+
     const queues: Job[][] = [
+      greetings,
       Array.from({ length: want['station-id'] }, () => ({ kind: 'station-id' as const })),
       Array.from({ length: want.commercial }, () => ({ kind: 'commercial' as const })),
       subjects.map((subject) => ({ kind: 'promo' as const, subject })),
@@ -173,7 +188,7 @@ export class Station {
     let poster: string | null = null;
     if (job.kind === 'station-id') {
       const { lines, pick } = this.upNext();
-      script = await this.writer.stationId(lines.map((l) => l.split(' · ')[0]!));
+      script = await this.writer.stationId(lines.map((l) => l.split(' · ')[0]!), job.holiday?.holiday.greeting);
       if (lines.length) script.ticker = lines;
       if (art && pick?.programId) {
         backdrop = await this.tunarr.artwork(pick.programId, 'fanart', ['landscape', 'thumbnail'], backTmp);
@@ -219,7 +234,7 @@ export class Station {
       });
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
       const label =
-        job.kind === 'station-id' ? 'Station ID' : job.kind === 'commercial' ? `Ad - ${script.headline}` : `Promo - ${job.subject.title}`;
+        job.kind === 'station-id' ? (job.holiday ? `Station ID - ${job.holiday.holiday.name}` : 'Station ID') : job.kind === 'commercial' ? `Ad - ${script.headline}` : `Promo - ${job.subject.title}`;
       const name = `${slug(label, 60)} ${stamp}-${id}.mp4`;
       const rec = await this.store.add(videoTmp, name, {
         kind: job.kind,
@@ -227,6 +242,7 @@ export class Station {
         seconds,
         brand: script.brand,
         ...(job.kind === 'promo' ? { expiresAt: job.subject.start, promoKey: job.subject.key } : {}),
+        ...(job.kind === 'station-id' && job.holiday ? { expiresAt: job.holiday.end, occasion: occasionKey(job.holiday) } : {}),
       });
       return { kind: job.kind, file: rec.file, seconds };
     } finally {
@@ -274,4 +290,8 @@ export function upcomingTitles(channels: GuideChannel[], now: number): Upcoming[
     }
   }
   return out.sort((a, b) => a.start - b.start);
+}
+
+function occasionKey(o: Occurrence): string {
+  return `${o.holiday.id}:${o.day}`;
 }
