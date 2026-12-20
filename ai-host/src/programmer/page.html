@@ -7,7 +7,7 @@
 <!--UI:SIDEBAR-->
 <div class="content">
 <header class="topbar">
-  <div class="left"><button class="ghost icon menu-btn" id="menu-btn" aria-label="Open navigation"></button><span class="page-title">Programmer</span></div>
+  <div class="left"><button class="ghost icon menu-btn" id="menu-btn" aria-label="Open navigation"></button><span class="page-title">Programmer</span><span class="page-sub">Moods, rules and lineups for each Tunarr channel.</span></div>
   <div class="right"><span class="status" id="meta">Loading…</span><button id="rescan" data-busy="Rescanning…" title="Re-read the movie and show library from Tunarr"></button></div>
 </header>
 <main>
@@ -102,11 +102,11 @@ async function load(onlyLibrary = false) {
   const failing = data.channels.filter((c) => c.lastError).length;
   const tick = data.lastTick;
   $('#stats').replaceChildren(
-    stat('film', 'Movies', reading ? 'Reading…' : data.movies.toLocaleString(), data.libraries.length ? `${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}` : 'in Tunarr', reading),
-    stat('tv', 'TV shows', reading ? 'Reading…' : data.shows.toLocaleString(), 'in Tunarr', reading),
-    stat('tower', 'Managed channels', `${managed} of ${data.channels.length}`, failing ? `${failing} with errors` : data.enabled ? 'Scheduled rebuilds on' : 'Scheduled rebuilds off'),
-    stat('bot', 'Programmer', data.ai || 'Built-in', data.ai ? 'AI picks and orders' : 'No AI key set', true),
-    stat('clock', 'Last check', tick ? fmtTime(tick.at) : 'Not yet', tick ? (tick.errors.length ? `${tick.errors.length} errors` : tick.ran.length ? `Rebuilt ${tick.ran.length}` : 'Nothing due') : 'Runs every few minutes', true));
+    stat('film', reading ? 'idle' : data.catalogError ? 'bad' : data.movies ? 'ok' : 'warn', 'Movies', reading ? 'Reading…' : data.movies.toLocaleString(), data.libraries.length ? `${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}` : 'in Tunarr', reading),
+    stat('tv', reading ? 'idle' : data.shows ? 'ok' : 'idle', 'TV shows', reading ? 'Reading…' : data.shows.toLocaleString(), 'in Tunarr', reading),
+    stat('tower', failing ? 'bad' : managed ? 'ok' : 'idle', 'Managed channels', `${managed} of ${data.channels.length}`, failing ? `${failing} with errors` : data.enabled ? 'Scheduled rebuilds on' : 'Scheduled rebuilds off'),
+    stat('bot', data.ai ? 'ok' : 'idle', 'Programmer', data.ai ? 'AI' : 'Built-in', data.ai || 'No AI key set'),
+    stat('clock', !tick ? 'idle' : tick.errors.length ? 'bad' : 'ok', 'Last check', tick ? fmtTime(tick.at) : 'Not yet', tick ? (tick.errors.length ? `${tick.errors.length} errors` : tick.ran.length ? `Rebuilt ${tick.ran.length}` : 'Nothing due') : 'Runs every few minutes', true));
   $('#ch-count').textContent = String(data.channels.length);
   const banners = $('#banners');
   banners.replaceChildren();
@@ -122,8 +122,8 @@ async function load(onlyLibrary = false) {
   if (data.catalogLoading) setTimeout(() => load(true), 5000);
 }
 
-function stat(ico, label, value, sub, small) {
-  return el('div', { class: 'card stat' },
+function stat(ico, tone, label, value, sub, small) {
+  return el('div', { class: 'card stat tone-' + tone },
     el('div', { class: 'ico' }, svg(ico)),
     el('div', { style: 'min-width:0' },
       el('div', { class: 'lbl', text: label }),
@@ -134,6 +134,8 @@ function banner(text, bad) {
   return el('div', { class: 'banner' + (bad ? ' bad' : '') }, svg('alert', 'i sm'), el('span', { text }));
 }
 function setPill(pill, on, err) {
+  const card = pill.closest('.card');
+  if (card) card.classList.remove('tone-ok', 'tone-idle', 'tone-bad'), card.classList.add(err ? 'tone-bad' : on ? 'tone-ok' : 'tone-idle');
   pill.className = 'pill' + (err ? ' err' : on ? ' on' : '');
   pill.replaceChildren(el('span', { class: 'dot' + (err ? ' err' : on ? ' on' : '') }), err ? 'Error' : on ? 'Managed' : 'Off');
 }
@@ -272,7 +274,7 @@ function channelCard(ch) {
     : null;
   const err = ch.lastError ? el('div', { class: 'notes bad', text: 'Last run failed: ' + ch.lastError }) : null;
 
-  const card = el('details', { class: 'ch card' },
+  const card = el('details', { class: 'ch card ' + (ch.lastError ? 'tone-bad' : p.enabled ? 'tone-ok' : 'tone-idle') },
     el('summary', {},
       el('span', { class: 'num', text: String(ch.number) }),
       el('span', { class: 'name', text: ch.name }),
@@ -449,7 +451,7 @@ function holidayCard(h, open = false) {
     } catch (e) { status.className = 'status bad'; status.textContent = e.message; }
   });
   const pill = el('span', { class: 'pill' + (h.enabled ? ' on' : '') }, el('span', { class: 'dot' + (h.enabled ? ' on' : '') }), h.enabled ? 'On' : 'Off');
-  const card = el('details', { class: 'ch card', open },
+  const card = el('details', { class: 'ch card' + (h.enabled ? '' : ' tone-idle'), open },
     el('summary', {},
       el('span', { class: 'name', text: h.name || 'New holiday' }), pill,
       el('span', { class: 'moodline', text: `${h.nextDay ? fmtDate(h.nextDay) + ' · ' : ''}${ruleText(r)}${h.days > 1 ? ` · ${h.days} days` : ''}` }),
