@@ -77,6 +77,8 @@ export function loadConfig() {
       keepStationIds: num('KEEP_STATION_IDS', 6),
       keepCommercials: num('KEEP_COMMERCIALS', 12),
       keepPromos: num('KEEP_PROMOS', 8),
+      /** Extra station IDs with the holiday greeting, made on each holiday's day(s). 0 = off. */
+      holidayStationIds: num('HOLIDAY_STATION_IDS', 2),
       // Upper bound on a fake commercial, in seconds. Short keeps breaks light.
       maxCommercialSeconds: num('MAX_COMMERCIAL_SECONDS', 30),
       width: num('VIDEO_WIDTH', 1920),

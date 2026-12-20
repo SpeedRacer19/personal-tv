@@ -121,13 +121,15 @@ export class ScriptWriter {
     private rand: () => number = Math.random,
   ) {}
 
-  async stationId(upNext: string[] = []): Promise<CardScript> {
+  /** `greeting`: a holiday's day-of greeting, e.g. "Happy Veterans Day". */
+  async stationId(upNext: string[] = [], greeting = ''): Promise<CardScript> {
     const { cfg } = this;
     const reply = await this.llm.write(
       systemPrompt(cfg),
       [
         'Write a 6 to 9 second station ident.',
         `It must say the station name "${cfg.station.name}".`,
+        greeting ? `It airs today only, so it must open with "${greeting} from ${cfg.station.name}!"` : '',
         upNext.length ? `You may tease one of these coming up: ${upNext.slice(0, 3).join('; ')}.` : '',
         'Return {"slogan": "short on-screen slogan, max 8 words", "voiceover": "max 22 words"}.',
       ]
@@ -135,9 +137,10 @@ export class ScriptWriter {
         .join('\n'),
     );
     const parsed = reply ? StationIdSchema.safeParse(extractJson(reply)) : null;
-    const base = templates.stationId(cfg, upNext, this.rand);
+    const base = templates.stationId(cfg, upNext, this.rand, greeting);
     if (parsed?.success) {
-      return { ...base, subline: parsed.data.slogan, voiceover: parsed.data.voiceover };
+      const said = !greeting || parsed.data.voiceover.toLowerCase().includes(greeting.toLowerCase());
+      return { ...base, subline: parsed.data.slogan, voiceover: said ? parsed.data.voiceover : `${greeting} from ${cfg.station.name}! ${parsed.data.voiceover}` };
     }
     return base;
   }
@@ -252,17 +255,19 @@ const STATION_SLOGANS = [
 ];
 
 export const templates = {
-  stationId(cfg: Config, upNext: string[] = [], rand = Math.random): CardScript {
+  stationId(cfg: Config, upNext: string[] = [], rand = Math.random, greeting = ''): CardScript {
     const slogan = cfg.station.tagline || pick(STATION_SLOGANS, rand);
     const tease = upNext[0] ? ` Coming up: ${upNext[0]}.` : '';
-    const lines = [
-      `You're watching ${cfg.station.name}.${tease} ${slogan}`,
-      `This is ${cfg.station.name}. Stay right where you are.${tease}`,
-      `${cfg.station.name}. ${pick(STATION_SLOGANS, rand)}${tease}`,
-    ];
+    const lines = greeting
+      ? [`${greeting} from ${cfg.station.name}!${tease} ${slogan}`, `${greeting} from all of us at ${cfg.station.name}. Stay right where you are.${tease}`]
+      : [
+          `You're watching ${cfg.station.name}.${tease} ${slogan}`,
+          `This is ${cfg.station.name}. Stay right where you are.${tease}`,
+          `${cfg.station.name}. ${pick(STATION_SLOGANS, rand)}${tease}`,
+        ];
     return {
       kind: 'station-id',
-      tag: "YOU'RE WATCHING",
+      tag: greeting ? greeting.toUpperCase() : "YOU'RE WATCHING",
       headline: cfg.station.name,
       subline: slogan,
       cards: [],
