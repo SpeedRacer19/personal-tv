@@ -23,7 +23,7 @@ function bool(name: string, fallback: boolean): boolean {
 }
 
 export type LlmProvider = 'none' | 'ollama' | 'openai' | 'anthropic';
-export type TtsEngine = 'piper' | 'openai' | 'none';
+export type TtsEngine = 'piper' | 'subwave' | 'openai' | 'none';
 
 export function loadConfig() {
   const clipsDir = path.resolve(str('CLIPS_DIR', '/clips'));
@@ -61,6 +61,15 @@ export function loadConfig() {
       openaiModel: str('TTS_MODEL', 'gpt-4o-mini-tts'),
       openaiInstructions: str('TTS_INSTRUCTIONS', 'Speak like a warm, upbeat TV announcer.'),
       openaiVoice: str('TTS_VOICE', 'alloy'),
+      // Sub/Wave: speak through the engines of a Sub/Wave station (Kokoro,
+      // PocketTTS, Chatterbox, its cloud voices) via its admin voice-sample API.
+      subwaveUrl: str('SUBWAVE_URL', 'http://subwave').replace(/\/+$/, ''),
+      subwaveUser: str('SUBWAVE_USER', ''),
+      subwavePassword: str('SUBWAVE_PASSWORD', ''),
+      subwaveEngine: str('SUBWAVE_ENGINE', 'kokoro'),
+      // Voice per clip type, e.g. "station-id=am_michael,promo=am_fenrir@0.95,
+      // infomercial=pocket-tts:alba". Blank = built-in picks (see tts.ts).
+      voices: str('TTS_VOICES', ''),
     },
     clips: {
       dir: clipsDir,

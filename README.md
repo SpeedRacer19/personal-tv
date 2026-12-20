@@ -160,7 +160,8 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `STATION_NAME`, `STATION_TAGLINE` | Jaeger Picture Show | Shown and spoken in every clip |
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
-| `TTS_ENGINE` | `piper` | `piper` (offline), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
+| `TTS_ENGINE` | `piper` | `piper` (offline), `subwave` (a Sub/Wave station's voices, see below), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
+| `TTS_VOICES` | built-in Kokoro picks | Voice per clip type, e.g. `station-id=am_michael,promo=am_fenrir@0.95` |
 | `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
 | `CLIP_ARTWORK` | `true` | Promos show the title's poster over its backdrop; station IDs use a backdrop of something coming up. Art comes from Tunarr, which gets it from Plex/Jellyfin |
 | `KEEP_STATION_IDS` / `KEEP_COMMERCIALS` / `KEEP_PROMOS` | 6 / 12 / 8 | Clips kept per kind |
@@ -172,6 +173,20 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `PROGRAMMER_INTROS_PER_BUILD` | `auto` | Host intros per build: `auto` = every feature before the next rebuild, a number caps it, 0 = none |
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
+
+## Voices from Sub/Wave
+
+Already running [Sub/Wave](https://github.com/perminder-klair/subwave)? The AI host can speak through its engines (Kokoro, PocketTTS, Chatterbox, and any OpenAI or ElevenLabs voice set up there), so there's no second voice model to install. It uses Sub/Wave's voice-sample endpoint (`POST /api/settings/tts/preview`, the "Play sample" button), which needs the Sub/Wave admin login. That endpoint speaks up to 200 characters at a time, so the host sends one sentence at a time and joins them with short pauses, which also gives a more natural pace.
+
+```
+TTS_ENGINE=subwave
+SUBWAVE_URL=http://subwave        # container name on the same Docker network
+SUBWAVE_USER=<Sub/Wave ADMIN_USER>
+SUBWAVE_PASSWORD=<Sub/Wave ADMIN_PASS>
+SUBWAVE_ENGINE=kokoro
+```
+
+With Kokoro, each clip type gets its own voice: an announcer for station IDs (`am_michael`), a trailer voice for promos (`am_fenrir`), and one per ad style. Infomercials talk fast, luxury ads slowly, and pharma ads rush their side effects. Change any of them with `TTS_VOICES`. A refused login pauses Sub/Wave voices for 30 minutes and uses Piper, so a wrong password can't trip Sub/Wave's admin lockout. (Sub/Wave's `tts-heavy` container can't be used directly: it writes audio inside its own container rather than returning it. Its PocketTTS and Chatterbox voices still work through the main Sub/Wave container, with `SUBWAVE_ENGINE=pocket-tts`.)
 
 ## Development
 
