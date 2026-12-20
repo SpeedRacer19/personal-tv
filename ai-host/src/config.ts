@@ -109,6 +109,8 @@ export function loadConfig() {
       checkEveryMinutes: num('PROGRAMMER_CHECK_MINUTES', 5),
       // Choosing a whole lineup is a long prompt; local models need time.
       llmTimeoutMs: num('PROGRAMMER_LLM_TIMEOUT_MS', 300_000),
+      // Most host intros rendered per build (earliest features first). 0 = none.
+      introsPerBuild: num('PROGRAMMER_INTROS_PER_BUILD', 12),
     },
     http: {
       port: num('PORT', 8090),

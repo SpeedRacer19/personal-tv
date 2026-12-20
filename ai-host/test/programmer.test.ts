@@ -277,3 +277,88 @@ test('movies and shows mix on one channel; a show returns without repeating epis
   const eps = r.items.filter((i) => i.showId === 'show:sh-1').map((i) => i.programId);
   assert.equal(new Set(eps).size, eps.length);
 });
+
+test('host intros sit at the end of the break before each feature, so features still start on the mark', async () => {
+  const { programmer, fake } = await setup();
+  const cfg = programmer.cfg;
+  const { IntroMaker } = await import('../src/programmer/intros.js');
+  let n = 0;
+  const subjects: any[] = [];
+  class FakeMaker extends IntroMaker {
+    override async make(s: any) {
+      subjects.push(s);
+      return { file: `intro-${n++}.mp4`, seconds: 20 };
+    }
+    override async prune() {
+      return 0;
+    }
+  }
+  const maker = new FakeMaker(cfg, programmer.llm, { label: 'none', speak: async () => null });
+  (programmer as any).intros = maker;
+  programmer.scanPollMs = 1;
+  // Tunarr's view of our clips source, with the intros library already scanned.
+  const base = cfg.tunarr.clipsPath;
+  const paths = ['station-ids', 'commercials', 'promos', 'intros'].map((f) => `${base}/${f}`);
+  const origFetch = (fake as any).fetchImpl;
+  const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    const p = new URL(url).pathname.replace(/^\/api/, '');
+    const m = init.method ?? 'GET';
+    if (m === 'GET' && p === '/media-sources') {
+      const res = await origFetch(url, init);
+      const list = (await res.json()).filter((s: any) => s.id !== 's2');
+      list.push({ id: 'clips-src', type: 'local', name: 'AI Host Clips', paths, libraries: paths.map((k, i) => ({ id: `cl${i}`, name: k, mediaType: 'other_videos', externalKey: k })) });
+      return new Response(JSON.stringify(list));
+    }
+    if (p === '/media-sources/clips-src/scan') return new Response('');
+    if (p === '/media-sources/clips-src/all/status') return new Response(JSON.stringify({ state: 'not_scanning' }));
+    if (p === '/media-libraries/cl3/programs') {
+      const result = Array.from({ length: 20 }, (_, i) => ({ type: 'content', id: `intro-prog-${i}`, duration: 20_000, program: { externalId: `${base}/intros/intro-${i}.mp4` } }));
+      return new Response(JSON.stringify({ result, total: result.length }));
+    }
+    return origFetch(url, init);
+  }) as typeof fetch;
+  (programmer.tunarr as any).fetchImpl = fetchImpl;
+
+  const plan = PlanSchema.parse({ enabled: true, mood: 'late night dread', maxRating: 'R', lineupHours: 6, padMinutes: 30 });
+  await programmer.plans.setPlan('ch-1', plan);
+  const now = Date.parse('2026-12-20T15:07:30Z');
+  const r = await programmer.build('ch-1', { write: true, now });
+  const intros = r.items.filter((i) => i.kind === 'intro');
+  const features = r.items.filter((i) => i.kind === 'movie');
+  assert.equal(intros.length, features.length, 'one intro per feature: ' + r.notes.join(' / '));
+  for (const f of features) {
+    assert.equal(new Date(f.start).getMinutes() % 30, 0, 'feature still on the mark');
+    const intro = r.items[r.items.indexOf(f) - 1]!;
+    assert.equal(intro.kind, 'intro');
+    assert.equal(intro.start + 20_000, f.start, 'intro ends exactly when the feature starts');
+  }
+  // The lineup written to Tunarr holds the intro programs, and durations still add up.
+  const lineup = fake.state.lineups['ch-1']!;
+  assert.ok(lineup.some((x: any) => x.id === 'intro-prog-0'));
+  assert.equal(lineup[0].duration, 23 * MIN - 20_000);
+  // The intro knows the feature's air time and metadata.
+  assert.equal(subjects[0].start, features[0]!.start);
+  assert.equal(subjects[0].film.title, features[0]!.title);
+  // Preview does not render.
+  const before = n;
+  const pv = await programmer.build('ch-1', { write: false, now });
+  assert.equal(n, before);
+  assert.ok(pv.notes.some((x) => x.includes('introduce')));
+});
+
+test('intro scripts fall back to metadata-only templates', async () => {
+  const { IntroMaker, templateTrivia, templateVoiceover } = await import('../src/programmer/intros.js');
+  const f = film({ title: 'Alien', year: 1979, rating: 'R', directors: ['Ridley Scott'], actors: ['Sigourney Weaver', 'Tom Skerritt'], genres: ['Horror', 'Science Fiction'], durationMs: 117 * MIN });
+  assert.deepEqual(templateTrivia(f), ['1979 \u00b7 Directed by Ridley Scott', 'Starring Sigourney Weaver & Tom Skerritt', 'R \u00b7 117 min \u00b7 Horror / Science Fiction']);
+  assert.match(templateVoiceover({ film: f, start: 0, channelName: 'x', channelNumber: 1 }, 'Tonight at 8:00 PM'), /^Tonight at 8:00 PM: from 1979, Ridley Scott's Alien, starring Sigourney Weaver and Tom Skerritt\./);
+  const cfg = loadConfig();
+  const maker = new IntroMaker(cfg, { label: 'x', write: async () => 'no json here' }, { label: 'none', speak: async () => null });
+  const s = await maker.script({ film: f, start: Date.parse('2026-12-20T13:00:00Z'), channelName: 'Late Night', channelNumber: 5 });
+  assert.equal(s.headline, 'Alien');
+  assert.match(s.subline, /Tonight at 8:00/);
+  // A model answer is used, but trivia comes back to metadata if it gives none.
+  const llmMaker = new IntroMaker(cfg, { label: 'x', write: async () => '{"voiceover":"Tonight, a 1979 landmark from Ridley Scott. In space, no one can hear you scream."}' }, { label: 'none', speak: async () => null });
+  const s2 = await llmMaker.script({ film: f, start: 0, channelName: 'Late Night', channelNumber: 5 });
+  assert.match(s2.voiceover, /Ridley Scott/);
+  assert.equal(s2.cards.length, 3);
+});
