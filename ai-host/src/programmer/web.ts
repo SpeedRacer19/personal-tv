@@ -5,6 +5,7 @@
 //   POST /api/programmer/channels/:id/preview  plan a lineup without writing it
 //   POST /api/programmer/channels/:id/rebuild  plan and write it into Tunarr now
 //   POST /api/programmer/library/refresh     re-read the movie library from Tunarr
+//   PUT  /api/programmer/holiday-picks       countries and religions whose holidays are on
 //   PUT  /api/programmer/holidays/:id        add or edit a holiday
 //   DELETE /api/programmer/holidays/:id      delete a custom holiday, or reset a built-in one
 
@@ -16,7 +17,7 @@ import { PlanSchema, CONTENTS, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js
 import { defaultHours, type Programmer } from './index.js';
 import { fillShell } from '../ui/shell.js';
 import type { TunarrChannel } from '../tunarr.js';
-import { dayIn, holidayAt } from '../holidays.js';
+import { COUNTRIES, FAITHS, holidayAt, nextOccurrence } from '../holidays.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
 
@@ -56,6 +57,10 @@ export function programmerRoutes(programmer: Programmer) {
       if (req.method === 'POST' && p === '/api/programmer/library/refresh') {
         const c = await programmer.getCatalog(true);
         send(res, 200, { films: c.films.length, libraries: c.libraries.length });
+        return true;
+      }
+      if (req.method === 'PUT' && p === '/api/programmer/holiday-picks') {
+        send(res, 200, await programmer.holidays.setPicks(await readBody(req)));
         return true;
       }
       const hm = p.match(/^\/api\/programmer\/holidays\/([a-z0-9-]+)$/);
@@ -155,17 +160,23 @@ async function overview(programmer: Programmer) {
 /** The holiday list with each one's next date, and what is on now. */
 function holidayOverview(programmer: Programmer) {
   const now = Date.now();
-  const all = programmer.holidays.all();
-  const y = new Date(now).getFullYear();
+  const store = programmer.holidays;
+  const all = store.all();
   const h = holidayAt(all, now);
   return {
+    picks: store.picks,
+    countries: COUNTRIES,
+    faiths: FAITHS,
     current: h.current ? { id: h.current.holiday.id, name: h.current.holiday.name, day: h.current.day, until: h.current.end } : null,
     next: h.next ? { id: h.next.holiday.id, name: h.next.holiday.name, day: h.next.day } : null,
     today: h.today.map((o) => o.holiday.name),
-    list: all.map((hol) => {
-      const days = [y, y + 1].map((yr) => dayIn(hol.rule, yr)).filter((d): d is number => d !== null);
-      const nextDay = days.find((d) => d + hol.days * 86_400_000 > now) ?? null;
-      return { ...hol, builtIn: programmer.holidays.isBuiltIn(hol.id), nextDay };
-    }),
+    list: all.map((hol) => ({
+      ...hol,
+      // What the user set by hand (undefined = follows the picks).
+      override: store.isEdited(hol.id) ? store.saved(hol.id)?.enabled ?? null : null,
+      builtIn: store.isBuiltIn(hol.id),
+      edited: store.isEdited(hol.id),
+      nextDay: nextOccurrence(hol, now)?.day ?? null,
+    })),
   };
 }
