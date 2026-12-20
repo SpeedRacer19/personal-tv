@@ -416,3 +416,60 @@ test('intros cover every feature that airs before the next rebuild, and say why 
   // The scheduled channel explains which features are left without one.
   assert.match(r.notes.join(' / '), /come after the next rebuild/);
 });
+
+test('library reads page in parallel and keep every program in order', async () => {
+  const many = Array.from({ length: 250 }, (_, i) => ({ type: 'content', id: `p${i}`, duration: 90 * MIN }));
+  const seen: number[] = [];
+  const fetchImpl = (async (url: string) => {
+    const off = Number(new URL(url).searchParams.get('offset'));
+    seen.push(off);
+    return new Response(JSON.stringify({ result: many.slice(off, off + 100), total: many.length }));
+  }) as typeof fetch;
+  const t = new TunarrClient({ url: 'http://t', user: '', password: '' } as any, fetchImpl);
+  const got = await t.libraryPrograms('lib');
+  assert.deepEqual(got.map((p) => p.id), many.map((p) => p.id));
+  assert.deepEqual([...seen].sort((a, b) => a - b), [0, 100, 200]);
+});
+
+test('the page never waits on a library read; stale copies refresh in the background', async () => {
+  const { programmer, fake, dir } = await setup();
+  const { programmerRoutes } = await import('../src/programmer/web.js');
+  const routes = programmerRoutes(programmer);
+  // Make library reads slow, as on a big library while Tunarr scans.
+  let release!: () => void;
+  let gate = new Promise<void>((r) => (release = r));
+  const realFetch = fake.fetchImpl;
+  (programmer.tunarr as any).fetchImpl = (async (url: string, init?: RequestInit) => {
+    if (String(url).includes('/media-libraries/')) await gate;
+    return realFetch(url, init);
+  }) as typeof fetch;
+  const get = async () => {
+    let body = '';
+    const res: any = { writeHead() {}, setHeader() {}, end(b: string) { body = b; } };
+    await routes({ method: 'GET', url: '/api/programmer', headers: { host: 'x' } } as any, res);
+    return JSON.parse(body);
+  };
+  const first = await get();
+  assert.equal(first.catalogLoading, true);
+  assert.equal(first.films, 0);
+  assert.equal(first.channels.length, 1);
+  release();
+  await programmer.getCatalog();
+  await new Promise((r) => setTimeout(r, 50));
+  const second = await get();
+  assert.equal(second.catalogLoading, false);
+  assert.ok(second.movies > 0);
+  // A stale copy is served at once while a fresh read runs.
+  gate = new Promise<void>((r) => (release = r));
+  (programmer as any).catalog.loadedAt = 0;
+  const third = await get();
+  assert.equal(third.movies, second.movies);
+  assert.equal(third.catalogLoading, true);
+  release();
+  // A new programmer (a restart) starts from the saved copy without Tunarr.
+  const { readdir } = await import('node:fs/promises');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok((await readdir(dir)).includes('programmer-library.json'));
+  const again = new Programmer(programmer.cfg, programmer.llm, new TunarrClient(programmer.cfg.tunarr, (async () => { throw new Error('down'); }) as any), new PlanStore(path.join(dir, 'p.json')));
+  assert.equal((await again.getCatalog()).films.length, second.films);
+});
