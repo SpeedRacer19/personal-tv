@@ -5,8 +5,9 @@
 // intro exactly in the break before its feature instead of leaving it to
 // Tunarr's random filler.
 //
-// Rendering reuses the station's clip renderer (render.ts) and voice (tts.ts)
-// unchanged, so upgrades there apply to intros too.
+// Rendering reuses the station's clip renderer (render.ts), voice (tts.ts),
+// music bed (music.ts) and Tunarr artwork, so intros share the promos' look:
+// a drifting backdrop, the poster sliding in, a tag pill and the channel bug.
 
 import crypto from 'node:crypto';
 import { mkdir, readdir, rename, unlink } from 'node:fs/promises';
@@ -17,6 +18,8 @@ import type { Llm } from '../llm.js';
 import type { Tts } from '../tts.js';
 import type { CardScript } from '../scripts.js';
 import { renderClip } from '../render.js';
+import { makeBed } from '../music.js';
+import type { TunarrClient } from '../tunarr.js';
 import { describeAirTime } from '../promos.js';
 import type { Film } from './catalog.js';
 
@@ -24,6 +27,8 @@ export const INTROS_FOLDER = 'intros';
 
 export type IntroSubject = {
   film: Film;
+  /** Tunarr program id for artwork: the movie, or the block's first episode. */
+  programId?: string;
   /** Air time of the feature (epoch ms). */
   start: number;
   /** Shows only: titles of the episodes in this block. */
@@ -89,6 +94,7 @@ export class IntroMaker {
     private cfg: Config,
     private llm: Llm,
     private tts: Tts,
+    private tunarr: TunarrClient | null = null,
   ) {}
 
   get dir(): string {
@@ -121,8 +127,10 @@ export class IntroMaker {
     const parsed = reply ? IntroSchema.safeParse(extract(reply)) : null;
     const base = {
       kind: 'promo' as const,
+      tag: s.film.kind === 'show' ? 'UP NEXT' : 'FEATURE PRESENTATION',
       subline: when,
-      smallPrint: `Channel ${s.channelNumber} \u00b7 ${s.channelName}`,
+      channelBug: `CH ${s.channelNumber} \u00b7 ${s.channelName.toUpperCase()}`,
+      smallPrint: [cfg.station.name, cfg.station.tagline].filter(Boolean).join(' \u00b7 '),
     };
     if (parsed?.success) {
       return {
@@ -140,22 +148,44 @@ export class IntroMaker {
     await mkdir(path.join(this.dir, '.tmp'), { recursive: true });
     const script = await this.script(s);
     const id = crypto.randomBytes(4).toString('hex');
-    const voiceTmp = path.join(this.dir, '.tmp', `${id}.wav`);
-    const videoTmp = path.join(this.dir, '.tmp', `${id}.mp4`);
+    const tmp = (ext: string) => path.join(this.dir, '.tmp', `${id}${ext}`);
+    const [voiceTmp, videoTmp, bedTmp, backTmp, posterTmp] = ['.wav', '.mp4', '-bed.wav', '-back.img', '-poster.img'].map(tmp) as [string, string, string, string, string];
     try {
+      let backdrop: string | null = null;
+      let poster: string | null = null;
+      if (this.tunarr && this.cfg.clips.artwork && s.programId) {
+        [backdrop, poster] = await Promise.all([
+          this.tunarr.artwork(s.programId, 'fanart', ['landscape'], backTmp),
+          this.tunarr.artwork(s.programId, 'poster', ['thumbnail'], posterTmp),
+        ]);
+      }
       let voice: string | null = null;
       try {
         voice = await this.tts.speak(script.voiceover, voiceTmp);
       } catch (err) {
         console.warn(`[intros] voice failed, rendering without it: ${(err as Error).message}`);
       }
-      const { seconds } = await renderClip(this.cfg.clips, { script, stationName: this.cfg.station.name, voicePath: voice, outPath: videoTmp });
+      let bed: string | null = null;
+      try {
+        await makeBed('promo', 32, bedTmp, this.cfg.clips.musicDir);
+        bed = bedTmp;
+      } catch (err) {
+        console.warn(`[intros] no music bed: ${(err as Error).message.slice(0, 200)}`);
+      }
+      const { seconds } = await renderClip(this.cfg.clips, {
+        script,
+        stationName: this.cfg.station.name,
+        voicePath: voice,
+        bedPath: bed,
+        backdropPath: backdrop,
+        posterPath: poster,
+        outPath: videoTmp,
+      });
       const file = `${prefix(channelId)}${slugify(s.film.title)}-${id}.mp4`;
       await rename(videoTmp, path.join(this.dir, file));
       return { file, seconds };
     } finally {
-      await unlink(voiceTmp).catch(() => undefined);
-      await unlink(videoTmp).catch(() => undefined);
+      for (const f of [voiceTmp, videoTmp, bedTmp, backTmp, posterTmp]) await unlink(f).catch(() => undefined);
     }
   }
 
