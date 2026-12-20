@@ -1,0 +1,67 @@
+# Personal TV station: Tunarr plays your media as live channels, the AI host
+# makes station IDs, promos and fake commercials for the breaks.
+#
+#   cp .env.example .env   # then edit TZ, TUNARR_URL and the AI settings
+#   docker compose up -d                       # Tunarr already running elsewhere (e.g. Unraid app)
+#   docker compose --profile tunarr up -d      # or run Tunarr from this file too
+#
+# Tunarr web UI, guide and in-browser player: http://<this-machine>:8000
+# AI host status:                             http://<this-machine>:8090/status
+
+services:
+  tunarr:
+    image: docker.io/chrisbenincasa/tunarr:${TUNARR_VERSION:-latest}
+    container_name: tunarr
+    restart: unless-stopped
+    profiles: ["tunarr"]
+    ports:
+      - "${TUNARR_PORT:-8000}:8000"
+    environment:
+      - TZ=${TZ:-UTC}
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - LOG_LEVEL=${TUNARR_LOG_LEVEL:-INFO}
+    volumes:
+      - ./data/tunarr:/config/tunarr
+      # Your NAS or share, read-only. Only needed for local-folder libraries:
+      # Plex and Jellyfin libraries stream from those servers instead.
+      - ${MEDIA_DIR:-./media}:/media:ro
+      # The AI host's clips, read-only for Tunarr.
+      - ${CLIPS_HOST_DIR:-./data/clips}:/clips:ro
+    # Uncomment for Intel/AMD hardware transcoding (Quick Sync / VAAPI):
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+  ai-host:
+    build: ./ai-host
+    image: personal-tv-ai-host:local
+    container_name: personal-tv-ai-host
+    restart: unless-stopped
+    depends_on:
+      tunarr:
+        condition: service_started
+        required: false
+    env_file: .env
+    environment:
+      # Default fits the bundled Tunarr; set TUNARR_URL in .env for one elsewhere.
+      - TUNARR_URL=${TUNARR_URL:-http://tunarr:8000}
+      - CLIPS_DIR=/clips
+      # Where the clips folder appears inside the Tunarr container.
+      - TUNARR_CLIPS_PATH=${TUNARR_CLIPS_PATH:-/clips}
+    ports:
+      - "${AI_HOST_PORT:-8090}:8090"
+    volumes:
+      # Host folder for clips. Tunarr must mount this same folder.
+      - ${CLIPS_HOST_DIR:-./data/clips}:/clips
+
+  # Optional: a local LLM so no cloud key is needed. Start it with
+  #   docker compose --profile ollama up -d
+  # then set LLM_PROVIDER=ollama and pull a model:
+  #   docker compose exec ollama ollama pull llama3.2
+  ollama:
+    image: docker.io/ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    profiles: ["ollama"]
+    volumes:
+      - ./data/ollama:/root/.ollama

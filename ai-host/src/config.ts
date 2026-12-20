@@ -1,0 +1,105 @@
+// All settings come from environment variables, so the service is configured
+// entirely from docker-compose / .env. Defaults aim at a working station with
+// no AI keys at all: built-in Piper voice, template scripts, local Tunarr.
+
+import path from 'node:path';
+
+function str(name: string, fallback = ''): string {
+  const v = process.env[name];
+  return v === undefined || v.trim() === '' ? fallback : v.trim();
+}
+
+function num(name: string, fallback: number): number {
+  const raw = str(name);
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function bool(name: string, fallback: boolean): boolean {
+  const raw = str(name).toLowerCase();
+  if (!raw) return fallback;
+  return ['1', 'true', 'yes', 'on'].includes(raw);
+}
+
+export type LlmProvider = 'none' | 'ollama' | 'openai' | 'anthropic';
+export type TtsEngine = 'piper' | 'openai' | 'none';
+
+export function loadConfig() {
+  const clipsDir = path.resolve(str('CLIPS_DIR', '/clips'));
+  return {
+    station: {
+      name: str('STATION_NAME', 'Channel Me'),
+      tagline: str('STATION_TAGLINE', 'Your shows, your station.'),
+      timezone: str('TZ', 'UTC'),
+      locale: str('STATION_LOCALE', 'en-US'),
+      // Shown under the station name on every card.
+      city: str('STATION_CITY', ''),
+    },
+    host: {
+      name: str('HOST_NAME', 'Max'),
+      // Free text that shapes how the host talks. Sub/Wave's personas work the same way.
+      persona: str(
+        'HOST_PERSONA',
+        'A warm, quick-witted late-night TV announcer with a dry sense of humour. Never mean, never crude.',
+      ),
+    },
+    llm: {
+      provider: str('LLM_PROVIDER', 'none') as LlmProvider,
+      model: str('LLM_MODEL', ''),
+      baseUrl: str('LLM_BASE_URL', ''),
+      apiKey: str('LLM_API_KEY', ''),
+      timeoutMs: num('LLM_TIMEOUT_MS', 60_000),
+    },
+    tts: {
+      engine: str('TTS_ENGINE', 'piper') as TtsEngine,
+      piperBinary: str('PIPER_BINARY', 'piper'),
+      piperVoice: str('PIPER_VOICE', '/opt/piper/voices/en_GB-alan-medium.onnx'),
+      piperSpeed: num('PIPER_SPEED', 1.0),
+      openaiBaseUrl: str('TTS_BASE_URL', 'https://api.openai.com/v1'),
+      openaiApiKey: str('TTS_API_KEY', ''),
+      openaiModel: str('TTS_MODEL', 'tts-1'),
+      openaiVoice: str('TTS_VOICE', 'alloy'),
+    },
+    clips: {
+      dir: clipsDir,
+      // How many clips of each kind to keep on disk. Tunarr rotates through them.
+      keepStationIds: num('KEEP_STATION_IDS', 6),
+      keepCommercials: num('KEEP_COMMERCIALS', 12),
+      keepPromos: num('KEEP_PROMOS', 8),
+      // Upper bound on a fake commercial, in seconds. Short keeps breaks light.
+      maxCommercialSeconds: num('MAX_COMMERCIAL_SECONDS', 30),
+      width: num('VIDEO_WIDTH', 1920),
+      height: num('VIDEO_HEIGHT', 1080),
+      fontFile: str('FONT_FILE', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),
+      fontFileRegular: str('FONT_FILE_REGULAR', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
+    },
+    schedule: {
+      // Minutes between generation passes. Each pass tops up whatever is short
+      // and replaces the oldest promos, since those name upcoming air times.
+      intervalMinutes: num('GENERATE_EVERY_MINUTES', 60),
+      // At most this many new clips per pass, to keep LLM/TTS load modest.
+      maxNewPerPass: num('MAX_NEW_CLIPS_PER_PASS', 6),
+      // How far ahead promos look in the guide.
+      promoLookaheadHours: num('PROMO_LOOKAHEAD_HOURS', 6),
+    },
+    tunarr: {
+      url: str('TUNARR_URL', 'http://tunarr:8000').replace(/\/+$/, ''),
+      user: str('TUNARR_USER', ''),
+      password: str('TUNARR_PASSWORD', ''),
+      // Where Tunarr sees the clips folder (its container path), when it differs.
+      clipsPath: str('TUNARR_CLIPS_PATH', clipsDir),
+      sync: bool('TUNARR_SYNC', true),
+      // Optional: only these channel numbers get promos (comma list). Empty = all.
+      promoChannels: str('PROMO_CHANNELS', '')
+        .split(',')
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    },
+    http: {
+      port: num('PORT', 8090),
+    },
+  };
+}
+
+export type Config = ReturnType<typeof loadConfig>;
