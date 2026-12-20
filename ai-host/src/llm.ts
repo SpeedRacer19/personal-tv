@@ -12,7 +12,7 @@ import type { Config } from './config.js';
 
 export type Llm = {
   label: string;
-  write(system: string, prompt: string): Promise<string | null>;
+  write(system: string, prompt: string, opts?: { timeoutMs?: number }): Promise<string | null>;
 };
 
 const DEFAULT_MODELS: Record<string, string> = {
@@ -65,13 +65,13 @@ export function createLlm(cfg: Config['llm']): Llm {
   const label = `${cfg.provider}:${cfg.model || DEFAULT_MODELS[cfg.provider]}`;
   return {
     label,
-    async write(system, prompt) {
+    async write(system, prompt, opts) {
       try {
         const { text } = await generateText({
           model,
           system,
           prompt,
-          abortSignal: AbortSignal.timeout(cfg.timeoutMs),
+          abortSignal: AbortSignal.timeout(opts?.timeoutMs ?? cfg.timeoutMs),
         });
         return stripThinking(text);
       } catch (err) {

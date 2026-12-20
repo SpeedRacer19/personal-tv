@@ -185,7 +185,96 @@ export class TunarrClient {
     const byId = await this.req<Record<string, GuideChannel>>('GET', `/guide/channels?${q}`);
     return Object.values(byId).sort((a, b) => a.number - b.number);
   }
+
+  async channels(): Promise<TunarrChannel[]> {
+    return (await this.req<TunarrChannel[]>('GET', '/channels')).sort((a, b) => a.number - b.number);
+  }
+
+  async mediaSources(): Promise<MediaSourceSummary[]> {
+    return this.req('GET', '/media-sources');
+  }
+
+  /** Every program in a library, paged. */
+  async allLibraryPrograms(libraryId: string): Promise<LibraryProgram[]> {
+    return (await this.libraryPrograms(libraryId)) as unknown as LibraryProgram[];
+  }
+
+  /** Replaces a channel's whole lineup with these items (Tunarr loops it). */
+  async setManualLineup(channelId: string, lineup: ManualLineupItem[]): Promise<void> {
+    await this.req('POST', `/channels/${channelId}/programming`, { type: 'manual', lineup, append: false });
+  }
+
+  /**
+   * Moves the point the channel's lineup counts from. Tunarr has no call for
+   * just this, so the channel is read and saved back whole, minus the
+   * read-only fields, which is what Tunarr's own settings page does.
+   */
+  async setChannelStartTime(channelId: string, startTime: number): Promise<void> {
+    const ch = await this.req<Record<string, unknown>>('GET', `/channels/${channelId}`);
+    const { programCount: _p, transcoding: _t, sessions: _s, fallbackProgramId: _f, ...rest } = ch;
+    await this.req('PUT', `/channels/${channelId}`, { ...rest, startTime });
+  }
 }
+
+
+// ---- Channel programming (used by the AI programmer) ------------------------
+
+export type TunarrChannel = {
+  id: string;
+  name: string;
+  number: number;
+  startTime: number;
+  duration: number;
+  [k: string]: unknown;
+};
+
+export type MediaSourceSummary = {
+  id: string;
+  type: string;
+  name: string;
+  libraries: { id: string; name: string; mediaType: string; enabled?: boolean; externalKey?: string }[];
+};
+
+/** A movie or episode as /media-libraries/:id/programs returns it. */
+export type LibraryProgram = {
+  type: 'content';
+  id: string;
+  duration: number;
+  program?: {
+    type?: string;
+    title?: string;
+    year?: number | null;
+    rating?: string | null;
+    summary?: string | null;
+    tagline?: string | null;
+    genres?: { name: string }[];
+    tags?: string[];
+    state?: string;
+    directors?: { name: string }[];
+    actors?: { name: string }[];
+    studios?: { name: string }[];
+    libraryId?: string;
+    // Episodes only.
+    episodeNumber?: number;
+    showId?: string | null;
+    season?: { id?: string; index?: number; title?: string };
+    show?: {
+      id?: string;
+      uuid?: string;
+      title?: string;
+      year?: number | null;
+      rating?: string | null;
+      summary?: string | null;
+      genres?: { name: string }[];
+      tags?: string[];
+    };
+    [k: string]: unknown;
+  };
+};
+
+export type ManualLineupItem =
+  | { type: 'content'; id: string; duration: number }
+  | { type: 'flex'; duration: number };
 
 function trimSlash(p: string): string {
   return p.replace(/\/+$/, '');

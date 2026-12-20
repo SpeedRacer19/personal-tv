@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal TV · Programmer</title>
+<style>
+  :root { --bg:#111418; --card:#1a1f26; --line:#2a313b; --text:#e7ebf0; --dim:#9aa5b1; --accent:#f0b429; --ok:#3ecf8e; --bad:#ef5f5f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  header .meta { color:var(--dim); font-size:13px; }
+  main { max-width:1100px; margin:0 auto; padding:20px 24px 60px; }
+  .banner { background:#2b2414; border:1px solid #5c4a17; padding:10px 14px; border-radius:8px; margin-bottom:16px; }
+  .banner.bad { background:#2b1616; border-color:#6b2a2a; }
+  details.ch { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:12px; }
+  details.ch > summary { cursor:pointer; padding:14px 16px; display:flex; gap:12px; align-items:center; list-style:none; }
+  details.ch > summary::-webkit-details-marker { display:none; }
+  .num { font-weight:700; color:var(--accent); min-width:2.5em; }
+  .name { font-weight:600; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--dim); }
+  .pill.on { border-color:var(--ok); color:var(--ok); }
+  .pill.err { border-color:var(--bad); color:var(--bad); }
+  .moodline { color:var(--dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  .body { padding:4px 16px 16px; border-top:1px solid var(--line); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px 16px; margin-top:12px; }
+  label { display:block; font-size:12px; color:var(--dim); margin-bottom:4px; }
+  input, select, textarea { width:100%; background:#0f1317; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font:inherit; }
+  textarea { min-height:64px; resize:vertical; }
+  .check { display:flex; gap:8px; align-items:center; font-size:14px; color:var(--text); }
+  .check input { width:auto; }
+  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:18px 0 0; }
+  .hint { font-size:12px; color:var(--dim); margin-top:4px; }
+  .actions { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; align-items:center; }
+  button { background:#2a313b; color:var(--text); border:1px solid #3a434f; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); color:#1a1400; border-color:var(--accent); font-weight:600; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .status { font-size:13px; color:var(--dim); }
+  .status.bad { color:var(--bad); }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:14px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  td.t { white-space:nowrap; color:var(--accent); }
+  td.why { color:var(--dim); font-size:13px; }
+  .notes { font-size:13px; color:var(--dim); margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Programmer</h1>
+  <span class="meta" id="meta">Loading…</span>
+</header>
+<main>
+  <div id="banners"></div>
+  <p class="hint">Give a channel a mood and rules, then Preview to see what it would air. Switching a channel on lets the programmer replace that channel's lineup in Tunarr at the next check (within a few minutes) and then on its refresh schedule. Channels left off are never touched.</p>
+  <datalist id="genres"></datalist>
+  <datalist id="tags"></datalist>
+  <div id="channels"></div>
+</main>
+<script>
+const $ = (sel, el = document) => el.querySelector(sel);
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k in e) e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+};
+const fmtTime = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
+const numOrNull = (s) => (s.trim() === '' ? null : Number(s));
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const ORDER_LABEL = { flow: 'Flow (each pick leads into the next)', release: 'Release year', title: 'Title A–Z', random: 'Shuffle' };
+const REFRESH_LABEL = { daily: 'Every day', weekly: 'Every week', manual: 'Only when I click Rebuild' };
+let data;
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function load() {
+  try {
+    data = await api('GET', '/api/programmer');
+  } catch (e) {
+    $('#meta').textContent = 'Could not reach Tunarr: ' + e.message;
+    return;
+  }
+  $('#meta').textContent = `${data.movies} movies and ${data.shows} TV shows in Tunarr · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
+  const banners = $('#banners');
+  banners.replaceChildren();
+  if (!data.enabled) banners.append(el('div', { class: 'banner', text: 'Scheduled rebuilds are off (PROGRAMMER_ENABLED=false). Preview and Rebuild still work.' }));
+  if (data.catalogError) banners.append(el('div', { class: 'banner bad', text: 'Could not read the movie library: ' + data.catalogError }));
+  if (data.skippedNoDuration) banners.append(el('div', { class: 'banner', text: `${data.skippedNoDuration} movies have no length in Tunarr and are skipped. In Plex, run Analyze on them, then rescan the library in Tunarr.` }));
+  $('#genres').replaceChildren(...data.genres.map((g) => el('option', { value: g.name })));
+  $('#tags').replaceChildren(...data.tags.map((g) => el('option', { value: g.name })));
+  $('#channels').replaceChildren(...data.channels.map(channelCard));
+}
+
+function field(labelText, input, hint) {
+  return el('div', {}, el('label', { text: labelText }), input, hint ? el('div', { class: 'hint', text: hint }) : null);
+}
+function select(options, value, labels = {}) {
+  const s = el('select');
+  for (const o of options) s.append(el('option', { value: String(o), text: labels[o] ?? String(o), selected: String(o) === String(value) }));
+  return s;
+}
+
+function channelCard(ch) {
+  const p = ch.plan;
+  const f = {
+    enabled: el('input', { type: 'checkbox', checked: p.enabled }),
+    mood: el('textarea', { value: p.mood, placeholder: 'e.g. cozy Sunday afternoon: warm comedies and gentle adventures, nothing grim' }),
+    content: select(data.choices.contents, p.content, { movies: 'Movies', shows: 'TV shows', both: 'Movies and TV shows' }),
+    blockMinutes: el('input', { type: 'number', min: 10, step: 5, value: p.blockMinutes }),
+    order: select(data.choices.orders, p.order, ORDER_LABEL),
+    refresh: select(data.choices.refreshes, p.refresh, REFRESH_LABEL),
+    refreshHour: select([...Array(24).keys()], p.refreshHour, Object.fromEntries([...Array(24).keys()].map((h) => [h, `${String(h).padStart(2, '0')}:00`]))),
+    refreshDay: select([0, 1, 2, 3, 4, 5, 6], p.refreshDay, Object.fromEntries(DAYS.map((d, i) => [i, d]))),
+    lineupHours: el('input', { type: 'number', min: 2, value: p.lineupHours ?? '', placeholder: `${ch.defaultHours} (default)` }),
+    padMinutes: select(data.choices.padMinutes, p.padMinutes, { 0: 'No breaks (back to back)', 5: ':05 marks', 10: ':10 marks', 15: 'Quarter hours', 30: 'Half hours', 60: 'On the hour' }),
+    maxRating: select(['', ...data.choices.ratings], p.maxRating, { '': 'No limit' }),
+    allowUnrated: el('input', { type: 'checkbox', checked: p.allowUnrated }),
+    includeGenres: el('input', { value: p.includeGenres.join(', '), list: 'genres', placeholder: 'any' }),
+    excludeGenres: el('input', { value: p.excludeGenres.join(', '), list: 'genres' }),
+    requireTags: el('input', { value: p.requireTags.join(', '), list: 'tags', placeholder: 'any' }),
+    excludeTags: el('input', { value: p.excludeTags.join(', '), list: 'tags' }),
+    yearFrom: el('input', { type: 'number', value: p.yearFrom ?? '' }),
+    yearTo: el('input', { type: 'number', value: p.yearTo ?? '' }),
+    minMinutes: el('input', { type: 'number', value: p.minMinutes ?? '' }),
+    maxMinutes: el('input', { type: 'number', value: p.maxMinutes ?? '' }),
+    cooldownDays: el('input', { type: 'number', min: 0, value: p.cooldownDays }),
+  };
+  const libs = el('select', { multiple: true, size: Math.min(4, Math.max(2, data.libraries.length)) });
+  for (const l of data.libraries) libs.append(el('option', { value: l.id, text: `${l.name} (${l.source})`, selected: p.libraries.includes(l.id) }));
+
+  const read = () => ({
+    enabled: f.enabled.checked,
+    mood: f.mood.value,
+    content: f.content.value,
+    blockMinutes: Number(f.blockMinutes.value || 60),
+    order: f.order.value,
+    refresh: f.refresh.value,
+    refreshHour: Number(f.refreshHour.value),
+    refreshDay: Number(f.refreshDay.value),
+    lineupHours: numOrNull(f.lineupHours.value),
+    padMinutes: Number(f.padMinutes.value),
+    maxRating: f.maxRating.value,
+    allowUnrated: f.allowUnrated.checked,
+    includeGenres: list(f.includeGenres.value),
+    excludeGenres: list(f.excludeGenres.value),
+    requireTags: list(f.requireTags.value),
+    excludeTags: list(f.excludeTags.value),
+    libraries: [...libs.selectedOptions].map((o) => o.value),
+    yearFrom: numOrNull(f.yearFrom.value),
+    yearTo: numOrNull(f.yearTo.value),
+    minMinutes: numOrNull(f.minMinutes.value),
+    maxMinutes: numOrNull(f.maxMinutes.value),
+    cooldownDays: Number(f.cooldownDays.value || 0),
+  });
+
+  const status = el('span', { class: 'status' });
+  const out = el('div');
+  const pill = el('span', { class: 'pill' + (p.enabled ? ' on' : '') + (ch.lastError ? ' err' : ''), text: ch.lastError ? 'error' : p.enabled ? 'on' : 'off' });
+  const showDay = () => {
+    f.refreshDay.parentElement.style.display = f.refresh.value === 'weekly' ? '' : 'none';
+    f.blockMinutes.parentElement.style.display = f.content.value === 'movies' ? 'none' : '';
+  };
+  f.refresh.addEventListener('change', showDay);
+  f.content.addEventListener('change', showDay);
+
+  const run = async (btn, fn) => {
+    const buttons = card.querySelectorAll('button');
+    buttons.forEach((b) => (b.disabled = true));
+    status.className = 'status';
+    status.textContent = btn.dataset.busy;
+    try {
+      await fn();
+    } catch (e) {
+      status.className = 'status bad';
+      status.textContent = e.message;
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
+  };
+  const save = el('button', { text: 'Save', 'data-busy': 'Saving…' });
+  const preview = el('button', { text: 'Preview', 'data-busy': 'Planning…' });
+  const rebuild = el('button', { class: 'primary', text: 'Rebuild now', 'data-busy': 'Writing to Tunarr…' });
+  save.addEventListener('click', () => run(save, async () => {
+    await api('PUT', `/api/programmer/channels/${ch.id}`, read());
+    status.textContent = 'Saved.';
+    pill.className = 'pill' + (f.enabled.checked ? ' on' : '');
+    pill.textContent = f.enabled.checked ? 'on' : 'off';
+  }));
+  preview.addEventListener('click', () => run(preview, async () => {
+    const r = await api('POST', `/api/programmer/channels/${ch.id}/preview`, read());
+    status.textContent = `Preview only, nothing written. ${r.eligible} movies and shows pass the rules.`;
+    out.replaceChildren(lineupView(r));
+  }));
+  rebuild.addEventListener('click', () => run(rebuild, async () => {
+    if (!confirmRebuild.checked) throw new Error('Tick "Replace this channel\u2019s lineup" first.');
+    const r = await api('POST', `/api/programmer/channels/${ch.id}/rebuild`, read());
+    status.textContent = `Written to Tunarr: ${r.items.length} programmes, ${r.hours} hours.`;
+    out.replaceChildren(lineupView(r));
+  }));
+  const confirmRebuild = el('input', { type: 'checkbox' });
+
+  const last = ch.lastLineup
+    ? el('div', { class: 'notes', text: `Last built ${fmtTime(ch.lastLineup.builtAt)} by ${ch.lastLineup.method}: ${ch.lastLineup.items.length} programmes${ch.lastLineup.theme ? ' · “' + ch.lastLineup.theme + '”' : ''}.` })
+    : null;
+  const err = ch.lastError ? el('div', { class: 'notes', style: 'color:var(--bad)', text: 'Last run failed: ' + ch.lastError }) : null;
+
+  const card = el('details', { class: 'ch' },
+    el('summary', {},
+      el('span', { class: 'num', text: String(ch.number) }),
+      el('span', { class: 'name', text: ch.name }),
+      pill,
+      el('span', { class: 'moodline', text: p.mood || 'no mood set' })),
+    el('div', { class: 'body' },
+      err, last,
+      el('div', { class: 'grid' },
+        el('div', { style: 'grid-column:1/-1' }, el('label', { text: 'Mood' }), f.mood,
+          el('div', { class: 'hint', text: 'Plain words. Genres, eras ("80s", "classic"), seasons ("christmas") and "no …" phrases are understood without AI; with an AI key set, the AI reads it like a programmer would.' })),
+        el('label', { class: 'check' }, f.enabled, 'Programmer manages this channel')),
+      el('h3', { text: 'Schedule' }),
+      el('div', { class: 'grid' },
+        field('Airs', f.content),
+        field('Show block (minutes)', f.blockMinutes, 'TV shows air their next episodes in order, about this long per sitting.'),
+        field('Order', f.order),
+        field('Movies start on', f.padMinutes, 'Gaps become breaks that Tunarr fills from the channel’s filler lists.'),
+        field('Rebuild', f.refresh),
+        field('At', f.refreshHour),
+        field('On', f.refreshDay),
+        field('Hours per build', f.lineupHours, 'Longer than the rebuild period so it never runs out.'),
+        field('Avoid repeats within (days)', f.cooldownDays)),
+      el('h3', { text: 'Rules (never broken)' }),
+      el('div', { class: 'grid' },
+        field('Highest rating', f.maxRating),
+        el('label', { class: 'check', style: 'align-self:end' }, f.allowUnrated, 'Allow unrated titles'),
+        field('Only these genres', f.includeGenres, 'Comma list. Any one matches.'),
+        field('Never these genres', f.excludeGenres),
+        field('Only these labels / collections', f.requireTags, 'From Plex or Jellyfin, e.g. what Kometa writes. Any one matches.'),
+        field('Never these labels / collections', f.excludeTags),
+        field('Released from', f.yearFrom),
+        field('Released to', f.yearTo),
+        field('Shortest movie (minutes)', f.minMinutes),
+        field('Longest movie (minutes)', f.maxMinutes),
+        data.libraries.length > 1 ? field('Libraries (none selected = all)', libs) : null),
+      el('div', { class: 'actions' }, save, preview,
+        el('label', { class: 'check' }, confirmRebuild, 'Replace this channel’s lineup'), rebuild, status),
+      out));
+  showDay();
+  return card;
+}
+
+function lineupView(r) {
+  const rows = r.items.map((it) => el('tr', {},
+    el('td', { class: 't', text: fmtTime(it.start) }),
+    el('td', { text: `${it.title}${it.year ? ' (' + it.year + ')' : ''}` }),
+    el('td', { text: it.rating || 'NR' }),
+    el('td', { text: `${it.minutes}m` }),
+    el('td', { class: 'why', text: it.why || '' })));
+  const excluded = Object.entries(r.excluded).map(([k, v]) => `${v} by ${k}`).join(', ');
+  return el('div', {},
+    el('div', { class: 'notes', text: `${r.method}${r.theme ? ' · “' + r.theme + '”' : ''} · ${r.items.length} programmes over ${r.hours}h${excluded ? ' · left out: ' + excluded : ''}` }),
+    ...r.notes.map((n) => el('div', { class: 'notes', text: n })),
+    el('table', {}, el('thead', {}, el('tr', {}, ...['Starts', 'Title', 'Rating', 'Length', 'Why'].map((h) => el('th', { text: h })))), el('tbody', {}, ...rows)));
+}
+
+load();
+</script>
+</body>
+</html>

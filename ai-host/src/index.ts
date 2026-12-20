@@ -1,5 +1,6 @@
 // Entry point: runs a generation pass at start and then on an interval, and
-// serves a tiny status API:
+// serves a tiny status API plus the AI programmer's page (see programmer/web.ts):
+//   GET  /          programmer web page (channel moods, preview, rebuild)
 //   GET  /health    liveness
 //   GET  /status    settings summary, clip counts, last pass
 //   POST /generate  run a pass now
@@ -10,16 +11,21 @@ import { loadConfig } from './config.js';
 import { createLlm } from './llm.js';
 import { createTts } from './tts.js';
 import { Station } from './station.js';
+import { Programmer } from './programmer/index.js';
+import { programmerRoutes } from './programmer/web.js';
 
 const cfg = loadConfig();
 const llm = createLlm(cfg.llm);
 const tts = createTts(cfg.tts);
 const station = new Station(cfg, llm, tts);
+const programmer = new Programmer(cfg, llm, station.tunarr);
+const programmerHttp = programmerRoutes(programmer);
 
 console.log(`[ai-host] ${cfg.station.name} · host ${cfg.host.name} · LLM ${llm.label} · TTS ${tts.label}`);
 console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? cfg.tunarr.url : 'sync off'}`);
 
 await station.store.load();
+await programmer.plans.load();
 
 if (process.argv.includes('--once')) {
   const r = await station.pass();
@@ -40,10 +46,19 @@ function status() {
     caps: station.caps(),
     passRunning: station.isRunning(),
     lastPass: station.lastPass,
+    programmer: {
+      enabled: cfg.programmer.enabled,
+      ai: programmer.usesAi ? llm.label : null,
+      channels: Object.entries(programmer.plans.plans())
+        .filter(([, p]) => p.enabled)
+        .map(([id]) => ({ id, ...programmer.plans.state(id), history: undefined })),
+      lastTick: programmer.lastTick,
+    },
   };
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
+  if (await programmerHttp(req, res)) return;
   const send = (code: number, body: unknown) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
@@ -87,6 +102,13 @@ setInterval(async () => {
   const removed = await station.store.prune(station.caps());
   if (removed && cfg.tunarr.sync) await station.syncTunarr().catch((e) => console.warn(`[tunarr] ${e.message}`));
 }, 10 * 60_000);
+
+if (cfg.programmer.enabled) {
+  const tick = () =>
+    programmer.tick().catch((err) => console.error(`[programmer] check crashed: ${(err as Error).stack}`));
+  setTimeout(tick, 30_000);
+  setInterval(tick, Math.max(1, cfg.programmer.checkEveryMinutes) * 60_000);
+}
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
