@@ -50,6 +50,14 @@ export function loadConfig() {
       baseUrl: str('LLM_BASE_URL', ''),
       apiKey: str('LLM_API_KEY', ''),
       timeoutMs: num('LLM_TIMEOUT_MS', 60_000),
+      // Token limits for paid or metered APIs (0 = no limit). These are the
+      // starting values; the System page can change them, and its values win.
+      dailyTokenLimit: Math.max(0, num('LLM_DAILY_TOKEN_LIMIT', 0)),
+      monthlyTokenLimit: Math.max(0, num('LLM_MONTHLY_TOKEN_LIMIT', 0)),
+      // Longest reply the model may write (0 = provider default).
+      maxOutputTokens: Math.max(0, num('LLM_MAX_OUTPUT_TOKENS', 0)),
+      // Token usage and the page's limits.
+      usageFile: path.resolve(str('LLM_USAGE_FILE', path.join(clipsDir, 'llm-usage.json'))),
     },
     tts: {
       engine: str('TTS_ENGINE', 'piper') as TtsEngine,

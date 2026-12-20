@@ -118,7 +118,7 @@ function previewUrl(ch, theme, label) {
   return '/api/logos/channels/' + encodeURIComponent(ch.id) + '/preview.png?' + q;
 }
 function card(ch) {
-  const c = node('section', 'card logo-card');
+  const c = node('section', 'card logo-card ' + (ch.current ? 'tone-ok' : ch.ours ? 'tone-warn' : 'tone-idle'));
   const head = node('div', 'logo-head');
   head.append(node('span', 'num', String(ch.number)), node('span', 'name', ch.name));
   const pill = ch.current ? node('span', 'pill on', 'Logo set') : ch.ours ? node('span', 'pill', 'Update waiting') : ch.icon ? node('span', 'pill', 'Your own icon') : node('span', 'pill', 'No icon yet');

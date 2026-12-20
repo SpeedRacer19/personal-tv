@@ -44,10 +44,11 @@ export function galleryHtml(store: ClipStore, brand: Brand | string, timeZone: s
   });
   return page({
     title: 'Clips',
+    sub: 'Station IDs, fake commercials and promos the AI host has made. Tunarr plays them as filler.',
     active: 'clips',
     brand: b,
     actions: `<span class="status">${total} ${total === 1 ? 'clip' : 'clips'}</span>`,
-    body: `<p class="hint lead">Clips the AI host has made. Tunarr plays them as filler between programmes.</p>\n${sections.join('\n')}`,
+    body: sections.join('\n'),
   });
 }
 
