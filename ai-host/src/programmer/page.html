@@ -126,6 +126,7 @@ function channelCard(ch) {
     refreshDay: select([0, 1, 2, 3, 4, 5, 6], p.refreshDay, Object.fromEntries(DAYS.map((d, i) => [i, d]))),
     lineupHours: el('input', { type: 'number', min: 2, value: p.lineupHours ?? '', placeholder: `${ch.defaultHours} (default)` }),
     padMinutes: select(data.choices.padMinutes, p.padMinutes, { 0: 'No breaks (back to back)', 5: ':05 marks', 10: ':10 marks', 15: 'Quarter hours', 30: 'Half hours', 60: 'On the hour' }),
+    intros: el('input', { type: 'checkbox', checked: p.intros }),
     maxRating: select(['', ...data.choices.ratings], p.maxRating, { '': 'No limit' }),
     allowUnrated: el('input', { type: 'checkbox', checked: p.allowUnrated }),
     includeGenres: el('input', { value: p.includeGenres.join(', '), list: 'genres', placeholder: 'any' }),
@@ -152,6 +153,7 @@ function channelCard(ch) {
     refreshDay: Number(f.refreshDay.value),
     lineupHours: numOrNull(f.lineupHours.value),
     padMinutes: Number(f.padMinutes.value),
+    intros: f.intros.checked,
     maxRating: f.maxRating.value,
     allowUnrated: f.allowUnrated.checked,
     includeGenres: list(f.includeGenres.value),
@@ -239,7 +241,8 @@ function channelCard(ch) {
         field('At', f.refreshHour),
         field('On', f.refreshDay),
         field('Hours per build', f.lineupHours, 'Longer than the rebuild period so it never runs out.'),
-        field('Avoid repeats within (days)', f.cooldownDays)),
+        field('Avoid repeats within (days)', f.cooldownDays),
+        el('label', { class: 'check', style: 'align-self:end' }, f.intros, 'Host introduces each feature (voiced, with trivia)')),
       el('h3', { text: 'Rules (never broken)' }),
       el('div', { class: 'grid' },
         field('Highest rating', f.maxRating),
@@ -261,11 +264,11 @@ function channelCard(ch) {
 }
 
 function lineupView(r) {
-  const rows = r.items.map((it) => el('tr', {},
+  const rows = r.items.map((it) => el('tr', { style: it.kind === 'intro' ? 'color:var(--dim);font-style:italic' : '' },
     el('td', { class: 't', text: fmtTime(it.start) }),
     el('td', { text: `${it.title}${it.year ? ' (' + it.year + ')' : ''}` }),
-    el('td', { text: it.rating || 'NR' }),
-    el('td', { text: `${it.minutes}m` }),
+    el('td', { text: it.kind === 'intro' ? '' : it.rating || 'NR' }),
+    el('td', { text: it.kind === 'intro' ? `${Math.round(it.minutes * 60)}s` : `${it.minutes}m` }),
     el('td', { class: 'why', text: it.why || '' })));
   const excluded = Object.entries(r.excluded).map(([k, v]) => `${v} by ${k}`).join(', ');
   return el('div', {},

@@ -32,6 +32,8 @@ export const PlanSchema = z.object({
   lineupHours: z.number().min(2).max(24 * 30).nullable().default(null),
   /** Movies start on these clock boundaries; the gap is a break Tunarr fills with filler. 0 = back to back. */
   padMinutes: z.number().int().refine((n) => (PAD_MINUTES as readonly number[]).includes(n)).default(30),
+  /** The AI host introduces each feature in the break just before it. */
+  intros: z.boolean().default(true),
   // ---- hard rules: a title failing any of these never airs ----
   /** Highest content rating allowed, e.g. "PG-13". Empty = no limit. */
   maxRating: z.string().default(''),
@@ -57,7 +59,7 @@ export type Plan = z.infer<typeof PlanSchema>;
 
 export type PlannedItem = {
   programId: string;
-  kind?: 'movie' | 'episode';
+  kind?: 'movie' | 'episode' | 'intro';
   showId?: string;
   title: string;
   year: number | null;

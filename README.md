@@ -135,6 +135,7 @@ What it does in Tunarr: it reads the movies and shows Tunarr already imported fr
 - **It replaces the channel's lineup.** A channel the programmer manages should be programmed only by it: a time-slot schedule built in Tunarr is overwritten. Channels you don't switch on are never touched.
 - **Without an AI key** (`LLM_PROVIDER=none`) a built-in programmer reads the mood with a vocabulary of genres, eras ("80s", "classic"), seasons ("christmas") and "no …" phrases, scores every film, and chains them by shared genres, labels and era. **With an LLM** (local or cloud), the built-in programmer first narrows the library to films that pass the rules, then the model picks and orders them like a programming director and says why for each one; its answer is checked against that list.
 - **TV shows.** Set **Airs** to *TV shows* or *Movies and TV shows*. A show airs its next episodes in order as a block (about **Show block** minutes, 60 by default, so two half-hour sitcom episodes), each episode starting on its own mark, with breaks between. The programmer remembers the last episode that actually aired and picks up after it at the next rebuild, wrapping to the start at the end; specials (season 0) are skipped. Rules use the show's metadata: its content rating (TV-PG, TV-14 … on the same ladder as film ratings), genres and collections, with episode labels added.
+- **Host intros.** With **Host introduces each feature** on (the default), each time a lineup is written the host records a short voiced card for the first features (`PROGRAMMER_INTROS_PER_BUILD`, 12 by default): *"Tonight at 8:00 PM: from 1979, Ridley Scott's Alien, starring Sigourney Weaver and Tom Skerritt."* Trivia comes only from your Plex/Jellyfin metadata (year, director, cast, studio, rating, runtime, summary), and with an LLM the host writes it in its persona without making anything up. Each intro goes at the very end of the break before its feature, so the feature still starts on its mark. Intros are written to `intros/` in the clips folder, scanned into Tunarr, and deleted when the channel is rebuilt. They use the same renderer and voice as the other clips.
 - Plans and history are saved in `programmer.json` in the clips folder.
 
 ## Local LLM (no cloud key)
@@ -167,6 +168,7 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `PROGRAMMER_ENABLED` | `true` | Scheduled rebuilds of channels switched on in the programmer |
 | `PROGRAMMER_USE_LLM` | `true` | Let the LLM choose and order films |
 | `PROGRAMMER_LLM_TIMEOUT_MS` / `PROGRAMMER_MAX_POOL` | 300000 / 120 | Room for slow local models |
+| `PROGRAMMER_INTROS_PER_BUILD` | 12 | Host intros rendered per channel build (earliest features first); 0 = none |
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
 
