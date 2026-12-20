@@ -339,6 +339,7 @@ test('host intros sit at the end of the break before each feature, so features s
   // The intro knows the feature's air time and metadata.
   assert.equal(subjects[0].start, features[0]!.start);
   assert.equal(subjects[0].film.title, features[0]!.title);
+  assert.equal(subjects[0].programId, features[0]!.programId, 'artwork comes from the feature itself');
   // Preview does not render.
   const before = n;
   const pv = await programmer.build('ch-1', { write: false, now });
@@ -355,6 +356,8 @@ test('intro scripts fall back to metadata-only templates', async () => {
   const maker = new IntroMaker(cfg, { label: 'x', write: async () => 'no json here' }, { label: 'none', speak: async () => null });
   const s = await maker.script({ film: f, start: Date.parse('2026-12-20T13:00:00Z'), channelName: 'Late Night', channelNumber: 5 });
   assert.equal(s.headline, 'Alien');
+  assert.equal(s.tag, 'FEATURE PRESENTATION');
+  assert.equal(s.channelBug, 'CH 5 \u00b7 LATE NIGHT');
   assert.match(s.subline, /Tonight at 8:00/);
   // A model answer is used, but trivia comes back to metadata if it gives none.
   const llmMaker = new IntroMaker(cfg, { label: 'x', write: async () => '{"voiceover":"Tonight, a 1979 landmark from Ridley Scott. In space, no one can hear you scream."}' }, { label: 'none', speak: async () => null });
