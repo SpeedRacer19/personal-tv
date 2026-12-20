@@ -146,6 +146,22 @@ export const HOLIDAY_THEMES: Record<string, Theme> = {
   'veterans-day': { id: 'veterans-day', label: 'Veterans Day', from: '#d32f2f', to: '#0d2a6b', dark: '#0d2a6b', glyph: 'star' },
   thanksgiving: { id: 'thanksgiving', label: 'Thanksgiving', from: '#ef6c00', to: '#4e2a0b', dark: '#4e2a0b', glyph: 'leaf' },
   'lunar-new-year': { id: 'lunar-new-year', label: 'Lunar New Year', from: '#e53935', to: '#5d0000', dark: '#5d0000', glyph: 'firework' },
+  'orthodox-christmas': THEMES.find((t) => t.id === 'christmas')!,
+  'orthodox-easter': { id: 'orthodox-easter', label: 'Easter', from: '#ba68c8', to: '#4fc3f7', dark: '#6a1b9a', glyph: 'egg' },
+  hanukkah: { id: 'hanukkah', label: 'Hanukkah', from: '#1e63d6', to: '#0a1f4d', dark: '#0a1f4d', glyph: 'star' },
+  passover: { id: 'passover', label: 'Passover', from: '#5c6bc0', to: '#1a1f4d', dark: '#1a1f4d', glyph: 'star' },
+  'rosh-hashanah': { id: 'rosh-hashanah', label: 'Rosh Hashanah', from: '#f9a825', to: '#6d3b00', dark: '#6d3b00', glyph: 'star' },
+  ramadan: { id: 'ramadan', label: 'Ramadan', from: '#00897b', to: '#06302b', dark: '#06302b', glyph: 'star' },
+  'eid-al-fitr': { id: 'eid-al-fitr', label: 'Eid', from: '#00a86b', to: '#063a28', dark: '#063a28', glyph: 'star' },
+  'eid-al-adha': { id: 'eid-al-adha', label: 'Eid', from: '#00a86b', to: '#063a28', dark: '#063a28', glyph: 'star' },
+  diwali: { id: 'diwali', label: 'Diwali', from: '#ff9800', to: '#5d1a00', dark: '#5d1a00', glyph: 'firework' },
+  holi: { id: 'holi', label: 'Holi', from: '#ec407a', to: '#3949ab', dark: '#3949ab', glyph: 'rainbow' },
+  'canada-day': { id: 'canada-day', label: 'Canada Day', from: '#e53935', to: '#7f0000', dark: '#7f0000', glyph: 'leaf' },
+  'day-of-the-dead': { id: 'day-of-the-dead', label: 'Día de los Muertos', from: '#ff7a00', to: '#4a148c', dark: '#2a0632', glyph: 'pumpkin' },
+  'mid-autumn': { id: 'mid-autumn', label: 'Mid-Autumn', from: '#ffb300', to: '#3e1f00', dark: '#3e1f00', glyph: 'planet' },
+  songkran: { id: 'songkran', label: 'Songkran', from: '#29b6f6', to: '#0d3b66', dark: '#0d3b66', glyph: 'rainbow' },
+  'loy-krathong': { id: 'loy-krathong', label: 'Loy Krathong', from: '#ffca28', to: '#0b1d3a', dark: '#0b1d3a', glyph: 'star' },
+  'thanksgiving-ca': { id: 'thanksgiving-ca', label: 'Thanksgiving', from: '#ef6c00', to: '#4e2a0b', dark: '#4e2a0b', glyph: 'leaf' },
 };
 export const HOLIDAY_FALLBACK: Theme = { id: 'holiday', label: 'Holiday', from: '#c62828', to: '#1b5e20', dark: '#7f1010', glyph: 'gift' };
 

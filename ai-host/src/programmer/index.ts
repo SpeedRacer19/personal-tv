@@ -86,7 +86,7 @@ export class Programmer {
     const skip = new Set<string>();
     const skipped: string[] = [];
     const all = this.holidays.all();
-    for (let guard = 0; guard < 60; guard++) {
+    for (let guard = 0; guard < 200; guard++) {
       const h = holidayAt(all, now, { gaps: plan.holidayGaps, skip });
       const occ = h.current;
       if (!occ) {
@@ -109,7 +109,7 @@ export class Programmer {
         while (nx && films.filter((f) => holidayScore(f, nx!.holiday) > 0).length < plan.holidayMinTitles) {
           seen.add(nx.holiday.id);
           nx = holidayAt(all, occ.end, { gaps: plan.holidayGaps, skip: seen }).current;
-          if (seen.size > 60) nx = null;
+          if (seen.size > 200) nx = null;
         }
         return {
           occ,
