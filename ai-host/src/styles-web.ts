@@ -281,5 +281,5 @@ twoStep($('#replaceAds'), 'Replace all fake commercials now', 'Click again: dele
 });
 load();
 </script>`;
-  return page({ title: 'Clip styles', active: 'styles', brand, body, script });
+  return page({ title: 'Clip styles', sub: 'What kinds of fake commercials, station IDs and promos the AI host makes.', active: 'styles', brand, body, script });
 }

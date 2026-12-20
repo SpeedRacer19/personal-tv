@@ -10,10 +10,23 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOllama } from 'ai-sdk-ollama';
 import type { Config } from './config.js';
 
+/** The connection settings this layer needs (token limits live in TokenBudget). */
+export type LlmSettings = Pick<Config['llm'], 'provider' | 'model' | 'baseUrl' | 'apiKey' | 'timeoutMs'>;
+import { ASSUMED_REPLY_TOKENS, estimateTokens, type LlmPurpose, type TokenBudget } from './usage.js';
+
+export type WriteOpts = {
+  timeoutMs?: number;
+  /** What the call is for, so the System page can show where tokens go. Default "clips". */
+  purpose?: LlmPurpose;
+};
+
 export type Llm = {
   label: string;
-  write(system: string, prompt: string, opts?: { timeoutMs?: number }): Promise<string | null>;
+  /** Token limits and usage; absent when no LLM is set. */
+  budget?: TokenBudget;
+  write(system: string, prompt: string, opts?: WriteOpts): Promise<string | null>;
 };
+
 
 const DEFAULT_MODELS: Record<string, string> = {
   ollama: 'llama3.2',
@@ -22,7 +35,7 @@ const DEFAULT_MODELS: Record<string, string> = {
   anthropic: 'claude-haiku-5-5',
 };
 
-function buildModel(cfg: Config['llm']): LanguageModel | null {
+function buildModel(cfg: LlmSettings): LanguageModel | null {
   const model = cfg.model || DEFAULT_MODELS[cfg.provider] || '';
   switch (cfg.provider) {
     case 'ollama':
@@ -46,14 +59,14 @@ function buildModel(cfg: Config['llm']): LanguageModel | null {
 }
 
 /** Why this config can't work as given, or null when it looks usable. */
-export function llmConfigProblem(cfg: Config['llm']): string | null {
+export function llmConfigProblem(cfg: LlmSettings): string | null {
   if (cfg.provider === 'anthropic' && !cfg.apiKey) return 'LLM_PROVIDER=anthropic needs LLM_API_KEY';
   // A custom base URL may be a local server that takes no key.
   if (cfg.provider === 'openai' && !cfg.apiKey && !cfg.baseUrl) return 'LLM_PROVIDER=openai needs LLM_API_KEY (or LLM_BASE_URL for a local server)';
   return null;
 }
 
-export function createLlm(cfg: Config['llm']): Llm {
+export function createLlm(cfg: LlmSettings, budget?: TokenBudget): Llm {
   const problem = llmConfigProblem(cfg);
   if (problem) {
     console.warn(`[llm] ${problem}; using built-in templates instead`);
@@ -65,16 +78,37 @@ export function createLlm(cfg: Config['llm']): Llm {
   }
   const label = `${cfg.provider}:${cfg.model || DEFAULT_MODELS[cfg.provider]}`;
   let hinted = false;
+  let lastBlockLog = '';
   return {
     label,
+    budget,
     async write(system, prompt, opts) {
+      const purpose = opts?.purpose ?? 'clips';
+      const maxOutputTokens = budget?.limits().maxOutputTokens || 0;
+      const sent = estimateTokens(system) + estimateTokens(prompt);
+      if (budget) {
+        const blocked = budget.blockReason(sent + (maxOutputTokens || ASSUMED_REPLY_TOKENS));
+        if (blocked) {
+          budget.recordSkip(purpose);
+          // Say so once per day rather than on every skipped clip.
+          const key = `${budget.dayKey()}|${blocked.split(' ')[0]}`;
+          if (key !== lastBlockLog) {
+            lastBlockLog = key;
+            console.warn(`[llm] ${blocked}; using built-in templates and rules until it resets. Change it on the System page.`);
+          }
+          return null;
+        }
+      }
       try {
-        const { text } = await generateText({
+        const { text, usage } = await generateText({
           model,
           system,
           prompt,
+          ...(maxOutputTokens > 0 ? { maxOutputTokens } : {}),
           abortSignal: AbortSignal.timeout(opts?.timeoutMs ?? cfg.timeoutMs),
         });
+        // Local servers don't always report usage; estimate from the text then.
+        budget?.record(purpose, usage?.inputTokens ?? sent, usage?.outputTokens ?? estimateTokens(text));
         return stripThinking(text);
       } catch (err) {
         const msg = (err as Error).message;
