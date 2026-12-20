@@ -144,16 +144,25 @@ export class TunarrClient {
   }
 
   async libraryPrograms(libraryId: string): Promise<ContentProgram[]> {
-    const out: ContentProgram[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = await this.req<{ result: ContentProgram[]; total: number }>(
-        'GET',
-        `/media-libraries/${libraryId}/programs?limit=100&offset=${offset}`,
-      );
-      out.push(...page.result);
-      if (page.result.length < 100 || out.length >= page.total) break;
-    }
-    return out;
+    // The first page says how many there are; the rest are fetched a few at a
+    // time, so a big library takes seconds rather than minutes.
+    const PAGE = 100;
+    const url = (offset: number) => `/media-libraries/${libraryId}/programs?limit=${PAGE}&offset=${offset}`;
+    const first = await this.req<{ result: ContentProgram[]; total: number }>('GET', url(0));
+    const out: ContentProgram[][] = [first.result];
+    if (first.result.length < PAGE || first.result.length >= first.total) return first.result;
+    const offsets: number[] = [];
+    for (let o = PAGE; o < first.total; o += PAGE) offsets.push(o);
+    let next = 0;
+    const worker = async () => {
+      while (next < offsets.length) {
+        const i = next++;
+        const page = await this.req<{ result: ContentProgram[]; total: number }>('GET', url(offsets[i]!));
+        out[i + 1] = page.result;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, offsets.length) }, worker));
+    return out.flat();
   }
 
   /**
