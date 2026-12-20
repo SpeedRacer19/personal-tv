@@ -10,6 +10,8 @@
 | [homescreen-hero](https://github.com/trentferguson/homescreen-hero) by Trent Ferguson | Visual design reference for the web UI (sidebar layout, flat cards, amber accent, section titles). Restyled from scratch in `ai-host/src/ui/`; no code or assets copied | MIT |
 | [Lucide](https://lucide.dev) | Icon outlines in `ai-host/src/ui/shell.ts` | ISC |
 | [Inter](https://rsms.me/inter/) and [Oxanium](https://github.com/sevmeyer/oxanium) | Web UI fonts, bundled in `ai-host/src/ui/fonts/` | SIL Open Font License 1.1 |
+| [Bebas Neue](https://github.com/dharmatype/Bebas-Neue) by Dharma Type | Channel logo lettering, bundled in `ai-host/src/logos/fonts/` (license alongside) | SIL Open Font License 1.1 |
+| [resvg-js](https://github.com/thx/resvg-js) | Renders channel logos (SVG to PNG) | MPL-2.0, unmodified npm package |
 | [DejaVu fonts](https://dejavu-fonts.github.io) | On-screen text | Free license (Bitstream Vera derivative) |
 
 ## SUB/WAVE license notice
