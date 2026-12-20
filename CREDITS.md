@@ -11,7 +11,8 @@
 | [Lucide](https://lucide.dev) | Icon outlines in `ai-host/src/ui/shell.ts` | ISC |
 | [Inter](https://rsms.me/inter/) and [Oxanium](https://github.com/sevmeyer/oxanium) | Web UI fonts, bundled in `ai-host/src/ui/fonts/` | SIL Open Font License 1.1 |
 | [Bungee](https://github.com/djrrb/Bungee), [Anton](https://github.com/googlefonts/AntonFont), [Bangers](https://fonts.google.com/specimen/Bangers), [Pacifico](https://github.com/googlefonts/Pacifico), [Righteous](https://fonts.google.com/specimen/Righteous), [Poppins](https://github.com/itfoundry/Poppins), [Cinzel](https://github.com/NDISCOVER/Cinzel), [Abril Fatface](https://fonts.google.com/specimen/Abril+Fatface), [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P) | Fake commercial artwork, bundled in `ai-host/src/adfonts/` (from the google/fonts repository) | SIL Open Font License 1.1 |
-| [resvg-js](https://github.com/thx/resvg-js) | Draws the commercial scenes (SVG to PNG) | MPL-2.0, used unmodified as an npm dependency |
+| [Bebas Neue](https://github.com/dharmatype/Bebas-Neue) by Dharma Type | Channel logo lettering, bundled in `ai-host/src/logos/fonts/` (license alongside) | SIL Open Font License 1.1 |
+| [resvg-js](https://github.com/thx/resvg-js) | Renders channel logos and the fake commercial scenes (SVG to PNG) | MPL-2.0, unmodified npm package |
 | [DejaVu fonts](https://dejavu-fonts.github.io) | On-screen text | Free license (Bitstream Vera derivative) |
 
 ## SUB/WAVE license notice

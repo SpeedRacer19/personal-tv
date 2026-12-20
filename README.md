@@ -165,6 +165,16 @@ Tick **Holiday channel** on a channel and it plays whatever holiday is current, 
 - **Greetings.** On a holiday's own day the host opens each intro with its greeting (*"Happy Veterans Day from Jaeger Picture Show!"*), and the station makes a few extra station IDs with the greeting for every channel (`HOLIDAY_STATION_IDS`, 2 by default, 0 = off). They're deleted when the day ends.
 - The list is saved in `holidays.json` in the clips folder.
 
+## Channel logos
+
+Open **Logos** in the AI host's web page (port 8090). Every Tunarr channel gets a logo in the station's look: a marquee-lit tile with a picture for its genre (film reel, explosion, heart, rainbow, ghost, planet...) and the channel name. The logo is uploaded to Tunarr and set as the channel icon, so it shows in Tunarr's guide and in the Plex/Jellyfin guide (Plex may need **Settings → Live TV & DVR → Refresh Guide** first).
+
+- Enter **Tunarr address your TVs use** once (the LAN address and port you open Tunarr with, e.g. `http://192.168.1.10:8010`). Logos are loaded from there, so a container name like `http://Tunarr:8000` won't work on a TV. `TUNARR_PUBLIC_URL` sets the same thing.
+- Channels with no icon get a logo by themselves (checked hourly). Channels with an icon you uploaded in Tunarr are left alone until you press **Use this logo**. If you change a logo in Tunarr by hand later, yours is kept.
+- Pick a different **Theme** or change the **Text on logo** per channel; the preview updates as you type. **Download** saves the 512×512 PNG.
+- The Holiday channel's logo follows the holiday on air (a tree for Christmas, fireworks for New Year's, a heart for Valentine's...).
+- `LOGOS_AUTO=false` stops the automatic updates; the page still works.
+
 ## Local LLM (no cloud key)
 
 Both the clip writer and the programmer can use a model running on your own hardware:
