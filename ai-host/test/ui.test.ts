@@ -53,3 +53,20 @@ test('server-rendered pages mark the active nav item', () => {
   assert.match(sys, /href="\/system" class="active"/);
   assert.match(sys, /id="generate"/);
 });
+
+test('credits page thanks Sub/Wave, homescreen-hero and Tunarr with links and notices', async () => {
+  const { creditsHtml, creditsRoutes } = await import('../src/credits.js');
+  const html = creditsHtml(brand);
+  for (const url of ['https://github.com/perminder-klair/subwave', 'https://github.com/trentferguson/homescreen-hero', 'https://github.com/chrisbenincasa/tunarr']) {
+    assert.ok(html.includes(`href="${url}"`), url);
+  }
+  assert.match(html, /Copyright \(c\) 2026 Parminder Klair/);
+  assert.match(html, /aria-current="page"><svg[^>]*>.*?<\/svg><span>Credits/);
+  assert.ok(html.includes('Test &lt;TV&gt;'));
+  const handle = creditsRoutes(brand);
+  let code = 0;
+  const res = { writeHead: (c: number) => { code = c; }, end: () => {} } as unknown as http.ServerResponse;
+  assert.equal(handle({ method: 'GET', url: '/credits' } as http.IncomingMessage, res), true);
+  assert.equal(code, 200);
+  assert.equal(handle({ method: 'GET', url: '/creditsx' } as http.IncomingMessage, res), false);
+});

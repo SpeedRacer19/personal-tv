@@ -1,9 +1,12 @@
 # Credits
 
+The same thanks and license notices are on the **Credits** page of the AI host's web UI (`http://<server>:8090/credits`).
+
 | Project | Used for | License |
 | --- | --- | --- |
 | [SUB/WAVE](https://github.com/perminder-klair/subwave) by Parminder Klair | Design of the AI host (personas, LLM provider layer, template fallbacks). `ai-host/src/tts.ts` adapts its Piper wrapper (`controller/src/audio/piper.ts`) and `ai-host/Dockerfile` reuses its pinned Piper install block | MIT |
 | [Tunarr](https://github.com/chrisbenincasa/tunarr) | Channel playout, filler lists, HDHomeRun tuner, XMLTV, web player. Runs as its own container, not modified | zlib |
+| [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) run by [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) | Voices in the all-in-one (`:aio`) image | Apache-2.0 (model), MIT (kokoro-onnx) |
 | [Piper](https://github.com/rhasspy/piper) and the `en_GB-alan-medium` voice | Built-in offline voice | MIT |
 | [FFmpeg](https://ffmpeg.org) | Clip rendering | LGPL/GPL, runs as a separate program |
 | [Vercel AI SDK](https://github.com/vercel/ai) | LLM calls | Apache-2.0 |

@@ -83,9 +83,9 @@ test('holiday list: edits stick, built-ins can be reset, custom ones added', asy
 test('the host greets viewers on the day itself, not in the run-up', () => {
   const film = { kind: 'movie', id: 'm', title: 'Snow Day', year: 1999, rating: 'G', durationMs: 85 * 60_000, genres: [], tags: [], summary: '', libraryId: 'l', directors: [], actors: [], studios: [] } as any;
   const base = { film, start: 0, channelName: 'Holidays', channelNumber: 7 };
-  const on = templateVoiceover({ ...base, holiday: { name: 'Christmas', greeting: 'Merry Christmas', onTheDay: true } }, 'Tonight at 8', 'Jaeger Picture Show');
-  assert.ok(on.startsWith('Merry Christmas from Jaeger Picture Show!'), on);
-  const before = templateVoiceover({ ...base, holiday: { name: 'Christmas', greeting: 'Merry Christmas', onTheDay: false } }, 'Tonight at 8', 'Jaeger Picture Show');
+  const on = templateVoiceover({ ...base, holiday: { name: 'Christmas', greeting: 'Merry Christmas', onTheDay: true } }, 'Tonight at 8', 'Personal TV');
+  assert.ok(on.startsWith('Merry Christmas from Personal TV!'), on);
+  const before = templateVoiceover({ ...base, holiday: { name: 'Christmas', greeting: 'Merry Christmas', onTheDay: false } }, 'Tonight at 8', 'Personal TV');
   assert.ok(!before.includes('Merry Christmas'));
   const cfg = loadConfig();
   const id = templates.stationId(cfg, [], Math.random, 'Happy Veterans Day');

@@ -282,6 +282,16 @@ SUBWAVE_ENGINE=kokoro
 
 With Kokoro, each clip type gets its own voice: an announcer for station IDs (`am_michael`), a trailer voice for promos (`am_fenrir`), and one per ad style. Infomercials talk fast, luxury ads slowly, and pharma ads rush their side effects. Change any of them with `TTS_VOICES`. A refused login pauses Sub/Wave voices for 30 minutes and uses Piper, so a wrong password can't trip Sub/Wave's admin lockout. (Sub/Wave's `tts-heavy` container can't be used directly: it writes audio inside its own container rather than returning it. Its PocketTTS and Chatterbox voices still work through the main Sub/Wave container, with `SUBWAVE_ENGINE=pocket-tts`.)
 
+## Acknowledgements
+
+Personal TV stands on the shoulders of some excellent projects. Please check them out.
+
+- **[SUB/WAVE](https://github.com/perminder-klair/subwave)** by Parminder Klair, the personal AI radio station. It's the inspiration for the whole idea: a persona-driven AI host, a pluggable LLM, offline voices and template fallbacks. A small amount of its code is adapted here (the Piper wrapper and Piper install block), used under its MIT license; the notice is in [CREDITS.md](CREDITS.md).
+- **[homescreen-hero](https://github.com/trentferguson/homescreen-hero)** by Trent Ferguson. Its clean dashboard look, and especially its System Overview with glowing outlines, inspired the AI host's web UI. The UI was written from scratch; no code or assets were copied.
+- **[Tunarr](https://github.com/chrisbenincasa/tunarr)**, the front end of the station. It does the real playout: live channels, the guide, filler slots and the HDHomeRun tuner that Plex and Jellyfin watch. It runs as its own container, unmodified (zlib license).
+
+The full list of libraries, fonts and their licenses is in [CREDITS.md](CREDITS.md), and on the **Credits** page of the web UI (`http://<server>:8090/credits`).
+
 ## Development
 
 ```bash

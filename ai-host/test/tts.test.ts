@@ -132,7 +132,7 @@ test('kokoro engine renders real speech', { skip: !realPython && 'set KOKORO_TES
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kokoro-real-'));
   try {
     const out = path.join(dir, 'id.wav');
-    await new KokoroVoice(cfg, {}).speak('You are watching Jaeger Picture Show. Step into the drift.', out, 'station-id');
+    await new KokoroVoice(cfg, {}).speak('You are watching Personal TV. Your movies. Your channels.', out, 'station-id');
     const secs = await probeDuration(out);
     assert.ok(secs > 2 && secs < 10, `duration ${secs}`);
   } finally {

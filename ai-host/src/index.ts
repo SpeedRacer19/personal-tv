@@ -31,6 +31,7 @@ import { IntroMaker } from './programmer/intros.js';
 import { stylesRoutes } from './styles-web.js';
 import { LogoService } from './logos/index.js';
 import { logoRoutes } from './logos/web.js';
+import { creditsRoutes } from './credits.js';
 import { HealthChecker } from './health.js';
 
 const cfg = loadConfig();
@@ -48,6 +49,7 @@ const programmerHttp = programmerRoutes(programmer);
 const stylesHttp = stylesRoutes(station, cfg.station);
 const logos = new LogoService(cfg.clips.dir, station.tunarr, programmer, cfg.tunarr.publicUrl, cfg.tunarr.url);
 const logosHttp = logoRoutes(logos, cfg.station);
+const creditsHttp = creditsRoutes(cfg.station);
 const health = new HealthChecker({
   cfg,
   clipCounts: () => {
@@ -128,6 +130,7 @@ const server = http.createServer(async (req, res) => {
   if (await programmerHttp(req, res)) return;
   if (await stylesHttp(req, res)) return;
   if (await logosHttp(req, res)) return;
+  if (creditsHttp(req, res)) return;
   const send = (code: number, body: unknown) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
