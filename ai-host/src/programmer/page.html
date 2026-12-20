@@ -75,7 +75,7 @@ const fmtTime = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short
 const list = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
 const numOrNull = (s) => (s.trim() === '' ? null : Number(s));
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const ORDER_LABEL = { flow: 'Flow (each film leads into the next)', release: 'Release year', title: 'Title A–Z', random: 'Shuffle' };
+const ORDER_LABEL = { flow: 'Flow (each pick leads into the next)', release: 'Release year', title: 'Title A–Z', random: 'Shuffle' };
 const REFRESH_LABEL = { daily: 'Every day', weekly: 'Every week', manual: 'Only when I click Rebuild' };
 let data;
 
@@ -93,7 +93,7 @@ async function load() {
     $('#meta').textContent = 'Could not reach Tunarr: ' + e.message;
     return;
   }
-  $('#meta').textContent = `${data.films} movies in Tunarr · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
+  $('#meta').textContent = `${data.movies} movies and ${data.shows} TV shows in Tunarr · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
   const banners = $('#banners');
   banners.replaceChildren();
   if (!data.enabled) banners.append(el('div', { class: 'banner', text: 'Scheduled rebuilds are off (PROGRAMMER_ENABLED=false). Preview and Rebuild still work.' }));
@@ -118,6 +118,8 @@ function channelCard(ch) {
   const f = {
     enabled: el('input', { type: 'checkbox', checked: p.enabled }),
     mood: el('textarea', { value: p.mood, placeholder: 'e.g. cozy Sunday afternoon: warm comedies and gentle adventures, nothing grim' }),
+    content: select(data.choices.contents, p.content, { movies: 'Movies', shows: 'TV shows', both: 'Movies and TV shows' }),
+    blockMinutes: el('input', { type: 'number', min: 10, step: 5, value: p.blockMinutes }),
     order: select(data.choices.orders, p.order, ORDER_LABEL),
     refresh: select(data.choices.refreshes, p.refresh, REFRESH_LABEL),
     refreshHour: select([...Array(24).keys()], p.refreshHour, Object.fromEntries([...Array(24).keys()].map((h) => [h, `${String(h).padStart(2, '0')}:00`]))),
@@ -142,6 +144,8 @@ function channelCard(ch) {
   const read = () => ({
     enabled: f.enabled.checked,
     mood: f.mood.value,
+    content: f.content.value,
+    blockMinutes: Number(f.blockMinutes.value || 60),
     order: f.order.value,
     refresh: f.refresh.value,
     refreshHour: Number(f.refreshHour.value),
@@ -165,8 +169,12 @@ function channelCard(ch) {
   const status = el('span', { class: 'status' });
   const out = el('div');
   const pill = el('span', { class: 'pill' + (p.enabled ? ' on' : '') + (ch.lastError ? ' err' : ''), text: ch.lastError ? 'error' : p.enabled ? 'on' : 'off' });
-  const showDay = () => { f.refreshDay.parentElement.style.display = f.refresh.value === 'weekly' ? '' : 'none'; };
+  const showDay = () => {
+    f.refreshDay.parentElement.style.display = f.refresh.value === 'weekly' ? '' : 'none';
+    f.blockMinutes.parentElement.style.display = f.content.value === 'movies' ? 'none' : '';
+  };
   f.refresh.addEventListener('change', showDay);
+  f.content.addEventListener('change', showDay);
 
   const run = async (btn, fn) => {
     const buttons = card.querySelectorAll('button');
@@ -193,19 +201,19 @@ function channelCard(ch) {
   }));
   preview.addEventListener('click', () => run(preview, async () => {
     const r = await api('POST', `/api/programmer/channels/${ch.id}/preview`, read());
-    status.textContent = `Preview only, nothing written. ${r.eligible} movies pass the rules.`;
+    status.textContent = `Preview only, nothing written. ${r.eligible} movies and shows pass the rules.`;
     out.replaceChildren(lineupView(r));
   }));
   rebuild.addEventListener('click', () => run(rebuild, async () => {
     if (!confirmRebuild.checked) throw new Error('Tick "Replace this channel\u2019s lineup" first.');
     const r = await api('POST', `/api/programmer/channels/${ch.id}/rebuild`, read());
-    status.textContent = `Written to Tunarr: ${r.items.length} movies, ${r.hours} hours.`;
+    status.textContent = `Written to Tunarr: ${r.items.length} programmes, ${r.hours} hours.`;
     out.replaceChildren(lineupView(r));
   }));
   const confirmRebuild = el('input', { type: 'checkbox' });
 
   const last = ch.lastLineup
-    ? el('div', { class: 'notes', text: `Last built ${fmtTime(ch.lastLineup.builtAt)} by ${ch.lastLineup.method}: ${ch.lastLineup.items.length} movies${ch.lastLineup.theme ? ' · “' + ch.lastLineup.theme + '”' : ''}.` })
+    ? el('div', { class: 'notes', text: `Last built ${fmtTime(ch.lastLineup.builtAt)} by ${ch.lastLineup.method}: ${ch.lastLineup.items.length} programmes${ch.lastLineup.theme ? ' · “' + ch.lastLineup.theme + '”' : ''}.` })
     : null;
   const err = ch.lastError ? el('div', { class: 'notes', style: 'color:var(--bad)', text: 'Last run failed: ' + ch.lastError }) : null;
 
@@ -223,6 +231,8 @@ function channelCard(ch) {
         el('label', { class: 'check' }, f.enabled, 'Programmer manages this channel')),
       el('h3', { text: 'Schedule' }),
       el('div', { class: 'grid' },
+        field('Airs', f.content),
+        field('Show block (minutes)', f.blockMinutes, 'TV shows air their next episodes in order, about this long per sitting.'),
         field('Order', f.order),
         field('Movies start on', f.padMinutes, 'Gaps become breaks that Tunarr fills from the channel’s filler lists.'),
         field('Rebuild', f.refresh),
@@ -240,8 +250,8 @@ function channelCard(ch) {
         field('Never these labels / collections', f.excludeTags),
         field('Released from', f.yearFrom),
         field('Released to', f.yearTo),
-        field('Shortest (minutes)', f.minMinutes),
-        field('Longest (minutes)', f.maxMinutes),
+        field('Shortest movie (minutes)', f.minMinutes),
+        field('Longest movie (minutes)', f.maxMinutes),
         data.libraries.length > 1 ? field('Libraries (none selected = all)', libs) : null),
       el('div', { class: 'actions' }, save, preview,
         el('label', { class: 'check' }, confirmRebuild, 'Replace this channel’s lineup'), rebuild, status),
@@ -259,7 +269,7 @@ function lineupView(r) {
     el('td', { class: 'why', text: it.why || '' })));
   const excluded = Object.entries(r.excluded).map(([k, v]) => `${v} by ${k}`).join(', ');
   return el('div', {},
-    el('div', { class: 'notes', text: `${r.method}${r.theme ? ' · “' + r.theme + '”' : ''} · ${r.items.length} movies over ${r.hours}h${excluded ? ' · left out: ' + excluded : ''}` }),
+    el('div', { class: 'notes', text: `${r.method}${r.theme ? ' · “' + r.theme + '”' : ''} · ${r.items.length} programmes over ${r.hours}h${excluded ? ' · left out: ' + excluded : ''}` }),
     ...r.notes.map((n) => el('div', { class: 'notes', text: n })),
     el('table', {}, el('thead', {}, el('tr', {}, ...['Starts', 'Title', 'Rating', 'Length', 'Why'].map((h) => el('th', { text: h })))), el('tbody', {}, ...rows)));
 }

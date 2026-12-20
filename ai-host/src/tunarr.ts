@@ -251,7 +251,23 @@ export type LibraryProgram = {
     tags?: string[];
     state?: string;
     directors?: { name: string }[];
+    actors?: { name: string }[];
+    studios?: { name: string }[];
     libraryId?: string;
+    // Episodes only.
+    episodeNumber?: number;
+    showId?: string | null;
+    season?: { id?: string; index?: number; title?: string };
+    show?: {
+      id?: string;
+      uuid?: string;
+      title?: string;
+      year?: number | null;
+      rating?: string | null;
+      summary?: string | null;
+      genres?: { name: string }[];
+      tags?: string[];
+    };
     [k: string]: unknown;
   };
 };

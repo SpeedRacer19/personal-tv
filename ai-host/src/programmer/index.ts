@@ -93,37 +93,49 @@ export class Programmer {
     if (!eligible.length) {
       throw new Error(
         catalog.films.length
-          ? 'No movies pass this channel\u2019s rules. Loosen the rating, genre, label or year limits.'
-          : 'Tunarr returned no movies. Check that a Plex/Jellyfin movie library is added and scanned in Tunarr.',
+          ? 'No movies or shows pass this channel\u2019s rules. Loosen the rating, genre, label or year limits.'
+          : 'Tunarr returned no movies or shows. Check that a Plex/Jellyfin library is added and scanned in Tunarr.',
       );
     }
 
     const hours = plan.lineupHours ?? defaultHours(plan);
     const targetMs = hours * 3_600_000;
     const padMs = plan.padMinutes * 60_000;
-    const slot = (f: Film) => (padMs ? Math.ceil(f.durationMs / padMs) * padMs : f.durationMs);
+    const slotOne = (ms: number) => (padMs ? Math.ceil(ms / padMs) * padMs : ms);
+    // A show airs a block of consecutive episodes, about blockMinutes long.
+    const blockSize = (f: Film) =>
+      Math.max(1, Math.min(f.episodes?.length ?? 1, Math.round((plan.blockMinutes * 60_000) / slotOne(f.durationMs))));
+    const slot = (f: Film) => (f.kind === 'show' ? blockSize(f) : 1) * slotOne(f.durationMs);
+    // A movie airs once per build; a show can return until its episodes run out
+    // (each return ranks lower, so in a mixed channel shows come back about daily).
+    const maxCopies = (f: Film) => (f.kind === 'show' ? Math.max(1, Math.ceil((f.episodes?.length ?? 1) / blockSize(f))) : 1);
 
     const mood = readMood(plan.mood);
     const score = new Map(eligible.map((f) => [f.id, moodScore(f, mood)]));
     const sc = (f: Film) => score.get(f.id) ?? 0;
 
-    // Rank: mood fit plus jitter, titles still in cooldown go to the back.
+    // Rank: mood fit plus jitter; movies still in cooldown go to the back; a
+    // show's later blocks rank a little lower each time.
     const cooldownMs = plan.cooldownDays * 86_400_000;
-    const cooling = (f: Film) => state.history[f.id] !== undefined && now - state.history[f.id]! < cooldownMs;
+    const cooling = (f: Film) =>
+      f.kind === 'movie' && state.history[f.id] !== undefined && now - state.history[f.id]! < cooldownMs;
     const ranked = eligible
-      .map((f) => ({ f, k: sc(f) + this.rand() * 2.5 }))
+      .flatMap((f) => Array.from({ length: maxCopies(f) }, (_, c) => ({ f, k: sc(f) + this.rand() * 2.5 - c * (hours >= 24 ? 72 / hours : 3) })))
       .sort((a, b) => Number(cooling(a.f)) - Number(cooling(b.f)) || b.k - a.k)
       .map((x) => x.f);
+    const unique = [...new Map(ranked.map((f) => [f.id, f])).values()];
 
     const fill = (from: Film[], already: Film[] = []) => {
       const out = [...already];
-      const have = new Set(out.map((f) => f.id));
+      const count = new Map<string, number>();
+      for (const f of out) count.set(f.id, (count.get(f.id) ?? 0) + 1);
       let total = out.reduce((s, f) => s + slot(f), 0);
       for (const f of from) {
         if (total >= targetMs) break;
-        if (have.has(f.id)) continue;
+        const n = count.get(f.id) ?? 0;
+        if (n >= maxCopies(f)) continue;
         out.push(f);
-        have.add(f.id);
+        count.set(f.id, n + 1);
         total += slot(f);
       }
       return out;
@@ -135,15 +147,19 @@ export class Programmer {
     let picks: Film[] | null = null;
 
     if (this.usesAi) {
-      const avg = ranked.reduce((s, f) => s + slot(f), 0) / ranked.length;
+      const avg = unique.reduce((s, f) => s + slot(f), 0) / unique.length;
       const targetCount = Math.max(1, Math.ceil(targetMs / avg));
-      const pool = ranked.slice(0, Math.min(this.cfg.programmer.maxPool, Math.max(40, Math.ceil(targetCount * 2.5))));
-      const ai = await aiPick(this.llm, channel.name, plan.mood, pool, Math.min(targetCount, pool.length), this.cfg.programmer.llmTimeoutMs);
+      const pool = unique.slice(0, Math.min(this.cfg.programmer.maxPool, Math.max(40, Math.ceil(targetCount * 2.5))));
+      const ai = await aiPick(this.llm, channel.name, plan.mood, pool, targetCount, {
+        timeoutMs: this.cfg.programmer.llmTimeoutMs,
+        maxCopies,
+        blockSize,
+      });
       if (ai) {
         method = `ai (${this.llm.label})`;
         theme = ai.theme;
-        for (const p of ai.picks) if (p.why) why.set(p.film.id, p.why);
-        picks = fill([], ai.picks.map((p) => p.film));
+        for (const p of ai.picks) if (p.why && !why.has(p.film.id)) why.set(p.film.id, p.why);
+        picks = ai.picks.map((p) => p.film);
         const aiTotal = picks.reduce((s, f) => s + slot(f), 0);
         if (aiTotal < targetMs) {
           const extra = fill(ranked, picks).slice(picks.length);
@@ -162,39 +178,59 @@ export class Programmer {
 
     const totalMs = picks.reduce((s, f) => s + slot(f), 0);
     if (totalMs < targetMs) {
-      notes.push(`Only ${Math.round(totalMs / 3_600_000)}h of eligible movies, so Tunarr will loop them to fill time.`);
+      notes.push(`Only ${Math.round(totalMs / 3_600_000)}h of eligible programmes, so Tunarr will loop them to fill time.`);
     }
 
-    // Lay out the lineup. It starts now (to the minute); with padding, a short
-    // break runs until the next boundary so the first movie starts on time.
-    const startTime = Math.floor(now / 60_000) * 60_000;
-    const lineup: ManualLineupItem[] = [];
-    let cursor = startTime;
-    if (padMs) {
-      const d = new Date(startTime);
-      const minuteOfDay = d.getHours() * 60 + d.getMinutes();
-      const lead = ((plan.padMinutes - (minuteOfDay % plan.padMinutes)) % plan.padMinutes) * 60_000;
-      if (lead > 0) {
-        lineup.push({ type: 'flex', duration: lead });
-        cursor += lead;
+    // Shows pick up where they left off: after the last episode that aired.
+    const shows = state.shows ?? {};
+    const resumeAfter = (f: Film): string | undefined => {
+      const st = shows[f.id];
+      const aired = (st?.booked ?? []).filter((b) => b.at <= now);
+      return aired.length ? aired[aired.length - 1]!.e : st?.resumeAfter;
+    };
+    const nextEp = new Map<string, number>();
+    const usedEps = new Map<string, number>();
+    const entries: Entry[] = [];
+    picks.forEach((f, block) => {
+      if (f.kind === 'movie') {
+        entries.push({ block, film: f, id: f.id, durationMs: f.durationMs, item: { programId: f.id, kind: 'movie', title: f.title, year: f.year, rating: f.rating, minutes: Math.round(f.durationMs / 60_000), why: why.get(f.id) } });
+        return;
       }
-    }
-    const items: PlannedItem[] = [];
-    for (const f of picks) {
-      lineup.push({ type: 'content', id: f.id, duration: f.durationMs });
-      items.push({
-        programId: f.id,
-        title: f.title,
-        year: f.year,
-        rating: f.rating,
-        start: cursor,
-        minutes: Math.round(f.durationMs / 60_000),
-        why: why.get(f.id),
-      });
-      const gap = slot(f) - f.durationMs;
-      if (gap >= 1000) lineup.push({ type: 'flex', duration: gap });
-      cursor += slot(f);
-    }
+      const eps = f.episodes!;
+      let i = nextEp.get(f.id);
+      if (i === undefined) {
+        const after = resumeAfter(f);
+        const at = after ? eps.findIndex((e) => e.id === after) : -1;
+        i = at < 0 ? 0 : (at + 1) % eps.length;
+      }
+      // Never repeat an episode within one build.
+      const used = usedEps.get(f.id) ?? 0;
+      const n = Math.min(blockSize(f), eps.length - used);
+      usedEps.set(f.id, used + n);
+      for (let k = 0; k < n; k++) {
+        const e = eps[(i + k) % eps.length]!;
+        entries.push({
+          block,
+          film: f,
+          id: e.id,
+          durationMs: e.durationMs,
+          item: {
+            programId: e.id,
+            kind: 'episode',
+            showId: f.id,
+            title: `${f.title} \u00b7 S${e.season}E${e.episode}${e.title ? ` ${e.title}` : ''}`,
+            year: f.year,
+            rating: f.rating,
+            minutes: Math.round(e.durationMs / 60_000),
+            why: k === 0 ? why.get(f.id) : undefined,
+          },
+        });
+      }
+      nextEp.set(f.id, (i + n) % eps.length);
+    });
+
+    const startTime = Math.floor(now / 60_000) * 60_000;
+    const { lineup, items } = assemble(entries, startTime, plan.padMinutes);
 
     let written = false;
     if (opts.write) {
@@ -204,15 +240,22 @@ export class Programmer {
         try {
           await this.tunarr.setChannelStartTime(channel.id, startTime);
         } catch (err) {
-          notes.push(`Lineup saved, but the channel start time could not be moved, so movies may not start on the ${plan.padMinutes}-minute marks (${(err as Error).message}).`);
+          notes.push(`Lineup saved, but the channel start time could not be moved, so programmes may not start on the ${plan.padMinutes}-minute marks (${(err as Error).message}).`);
         }
       }
-      for (const it of items) state.history[it.programId] = it.start;
+      for (const it of items) if (it.kind !== 'episode') state.history[it.programId] = it.start;
+      // Remember each show's place: what aired before now, and what this build booked.
+      const nextShows: NonNullable<typeof state.shows> = {};
+      for (const id of new Set([...Object.keys(shows), ...entries.filter((e) => e.film.kind === 'show').map((e) => e.film.id)])) {
+        const after = resumeAfter({ id } as Film);
+        nextShows[id] = { resumeAfter: after, booked: items.filter((it) => it.showId === id).map((it) => ({ e: it.programId, at: it.start })) };
+      }
+      state.shows = nextShows;
       state.lastRunAt = now;
       state.lastError = undefined;
       state.lastLineup = { builtAt: now, method, theme, items, note: notes.join(' ') || undefined };
       await this.plans.save();
-      console.log(`[programmer] ${channel.number} ${channel.name}: wrote ${items.length} movies (${method})`);
+      console.log(`[programmer] ${channel.number} ${channel.name}: wrote ${items.length} programmes (${method})`);
     }
 
     return {
@@ -261,6 +304,37 @@ export class Programmer {
     }
     this.lastTick = { at: now, ran, errors };
   }
+}
+
+type Entry = { block: number; film: Film; id: string; durationMs: number; item: Omit<PlannedItem, 'start'> };
+
+/**
+ * Lays entries out as a Tunarr lineup starting at `startTime`. With padding,
+ * a break runs until the first clock mark, and each programme is followed by
+ * flex up to the next mark; Tunarr fills flex from the channel's filler.
+ */
+export function assemble(entries: Entry[], startTime: number, padMinutes: number) {
+  const padMs = padMinutes * 60_000;
+  const lineup: ManualLineupItem[] = [];
+  const items: PlannedItem[] = [];
+  let cursor = startTime;
+  if (padMs) {
+    const d = new Date(startTime);
+    const minuteOfDay = d.getHours() * 60 + d.getMinutes();
+    const lead = ((padMinutes - (minuteOfDay % padMinutes)) % padMinutes) * 60_000;
+    if (lead > 0) {
+      lineup.push({ type: 'flex', duration: lead });
+      cursor += lead;
+    }
+  }
+  for (const e of entries) {
+    lineup.push({ type: 'content', id: e.id, duration: e.durationMs });
+    items.push({ ...e.item, start: cursor });
+    const span = padMs ? Math.ceil(e.durationMs / padMs) * padMs : e.durationMs;
+    if (span - e.durationMs >= 1000) lineup.push({ type: 'flex', duration: span - e.durationMs });
+    cursor += span;
+  }
+  return { lineup, items };
 }
 
 export function defaultHours(plan: Plan): number {
