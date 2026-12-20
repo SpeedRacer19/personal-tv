@@ -254,6 +254,35 @@ export class TunarrClient {
     const { programCount: _p, transcoding: _t, sessions: _s, fallbackProgramId: _f, ...rest } = ch;
     await this.req('PUT', `/channels/${channelId}`, { ...rest, startTime });
   }
+
+  /** Uploads an image the way Tunarr's channel page does; returns its URL on Tunarr. */
+  async uploadImage(name: string, png: Buffer): Promise<string> {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), name);
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (this.cfg.user && this.cfg.password) {
+      headers.Authorization = `Basic ${Buffer.from(`${this.cfg.user}:${this.cfg.password}`).toString('base64')}`;
+    }
+    const res = await this.fetchImpl(`${this.cfg.url}/api/upload/image`, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Tunarr POST /upload/image → ${res.status}: ${text.slice(0, 300)}`);
+    const body = JSON.parse(text) as { fileUrl?: string };
+    if (!body.fileUrl) throw new Error('Tunarr did not return the uploaded image URL');
+    return body.fileUrl;
+  }
+
+  /** Sets a channel's guide logo (the same field as Tunarr's channel icon upload). */
+  async setChannelIcon(channelId: string, url: string): Promise<void> {
+    const ch = await this.req<Record<string, unknown>>('GET', `/channels/${channelId}`);
+    const { programCount: _p, transcoding: _t, sessions: _s, fallbackProgramId: _f, ...rest } = ch;
+    const icon = { width: 0, duration: 0, position: 'bottom-right', ...((ch.icon as object | undefined) ?? {}), path: url };
+    await this.req('PUT', `/channels/${channelId}`, { ...rest, icon });
+  }
 }
 
 

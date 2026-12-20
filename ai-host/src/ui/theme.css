@@ -295,3 +295,18 @@ details.ch .pill { flex: none; }
 .bar > div { height: 100%; background: var(--accent); border-radius: 99px; transition: width .3s; }
 .bar.high > div { background: var(--warn); }
 .bar.full > div { background: var(--bad); }
+
+/* ---------- logos page ---------- */
+.logo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+.logo-card { padding: 16px 18px; }
+.logo-head { display: flex; gap: 12px; align-items: center; }
+.logo-pics { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.logo-pic { margin: 0; text-align: center; }
+.logo-pic img, .logo-none { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 14px; background: #0d1116; border: 1px solid var(--line-soft); display: block; }
+.logo-none { display: grid; place-items: center; color: var(--dimmer); font-size: 12px; padding: 10px; overflow-wrap: anywhere; }
+.logo-pic figcaption { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dimmer); margin-top: 6px; }
+.logo-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-top: 14px; }
+.logo-fields .fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
+.logo-fields .hint { grid-column: 1 / -1; margin: 0; }
+.logo-card .actions { margin-top: 14px; padding-top: 14px; }
+.logo-card label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--dim); }

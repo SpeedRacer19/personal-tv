@@ -122,11 +122,18 @@ export function loadConfig() {
       // Where Tunarr sees the clips folder (its container path), when it differs.
       clipsPath: str('TUNARR_CLIPS_PATH', clipsDir),
       sync: bool('TUNARR_SYNC', true),
+      // The Tunarr address TVs and Plex use (for channel logos). Can also be
+      // set on the Logos page; a plain-IP TUNARR_URL is used when neither is.
+      publicUrl: str('TUNARR_PUBLIC_URL', ''),
       // Optional: only these channel numbers get promos (comma list). Empty = all.
       promoChannels: str('PROMO_CHANNELS', '')
         .split(',')
         .map((s) => Number(s.trim()))
         .filter((n) => Number.isFinite(n) && n > 0),
+    },
+    logos: {
+      // Give channels without an icon a logo and keep auto logos current.
+      auto: bool('LOGOS_AUTO', true),
     },
     programmer: {
       // Master switch. Channels are only touched once switched on in the web page.
