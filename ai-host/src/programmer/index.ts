@@ -11,6 +11,7 @@ import { aiPick } from './ai.js';
 import { loadCatalog, ruleBreak, type Catalog, type Film } from './catalog.js';
 import { flowOrder, moodScore, readMood } from './mood.js';
 import { PlanStore, type Plan, type PlannedItem } from './plans.js';
+import { IntroMaker, type IntroSubject } from './intros.js';
 
 const CATALOG_TTL_MS = 10 * 60_000;
 const HISTORY_KEEP_MS = 90 * 86_400_000;
@@ -34,6 +35,8 @@ export class Programmer {
   private catalog: Catalog | null = null;
   private busy = new Map<string, Promise<BuildResult>>();
   lastTick: { at: number; ran: string[]; errors: string[] } | null = null;
+  /** How often to poll Tunarr's scan status after rendering intros. */
+  scanPollMs = 2000;
 
   constructor(
     readonly cfg: Config,
@@ -41,6 +44,7 @@ export class Programmer {
     readonly tunarr: TunarrClient,
     plans?: PlanStore,
     private rand: () => number = Math.random,
+    readonly intros: IntroMaker | null = null,
   ) {
     this.plans = plans ?? new PlanStore(cfg.programmer.file);
   }
@@ -230,7 +234,25 @@ export class Programmer {
     });
 
     const startTime = Math.floor(now / 60_000) * 60_000;
-    const { lineup, items } = assemble(entries, startTime, plan.padMinutes);
+    let { lineup, items } = assemble(entries, startTime, plan.padMinutes);
+
+    // Host intros are rendered only when writing; a preview just says where they'd go.
+    let introFiles: Set<string> | null = null;
+    const introCount = plan.intros && this.intros ? this.cfg.programmer.introsPerBuild : 0;
+    if (introCount > 0) {
+      const slots = introSlots(entries, lineup, plan.padMinutes).slice(0, introCount);
+      if (!opts.write) {
+        if (slots.length) notes.push(`The host will introduce ${slots.length} feature(s) when this is written to Tunarr.`);
+      } else if (slots.length) {
+        try {
+          const made = await this.makeIntros(channel, entries, items, slots, notes);
+          introFiles = new Set([...made.values()].map((m) => m.file));
+          if (made.size) ({ lineup, items } = assemble(entries, startTime, plan.padMinutes, made));
+        } catch (err) {
+          notes.push(`Intros skipped: ${(err as Error).message}`);
+        }
+      }
+    }
 
     let written = false;
     if (opts.write) {
@@ -243,7 +265,8 @@ export class Programmer {
           notes.push(`Lineup saved, but the channel start time could not be moved, so programmes may not start on the ${plan.padMinutes}-minute marks (${(err as Error).message}).`);
         }
       }
-      for (const it of items) if (it.kind !== 'episode') state.history[it.programId] = it.start;
+      for (const it of items) if (it.kind === 'movie') state.history[it.programId] = it.start;
+      if (this.intros && introFiles) await this.intros.prune(channel.id, introFiles).catch(() => 0);
       // Remember each show's place: what aired before now, and what this build booked.
       const nextShows: NonNullable<typeof state.shows> = {};
       for (const id of new Set([...Object.keys(shows), ...entries.filter((e) => e.film.kind === 'show').map((e) => e.film.id)])) {
@@ -271,6 +294,60 @@ export class Programmer {
       startTime,
       notes,
     };
+  }
+
+  /** Renders intros for the given blocks and finds them in Tunarr. Returns block -> intro. */
+  private async makeIntros(
+    channel: TunarrChannel,
+    entries: Entry[],
+    items: PlannedItem[],
+    blocks: number[],
+    notes: string[],
+  ): Promise<Map<number, Intro>> {
+    const maker = this.intros!;
+    const files = new Map<number, string>();
+    let failed = 0;
+    for (const block of blocks) {
+      const first = entries.findIndex((e) => e.block === block);
+      const film = entries[first]!.film;
+      const subject: IntroSubject = {
+        film,
+        start: items[first]!.start,
+        channelName: channel.name,
+        channelNumber: channel.number,
+        episodes:
+          film.kind === 'show'
+            ? entries
+                .filter((e) => e.block === block)
+                .map((e) => film.episodes!.find((x) => x.id === e.id)!)
+                .map((x) => ({ season: x.season, episode: x.episode, title: x.title }))
+            : undefined,
+      };
+      try {
+        files.set(block, (await maker.make(subject, channel.id)).file);
+      } catch (err) {
+        failed++;
+        console.warn(`[intros] ${film.title}: ${(err as Error).message}`);
+      }
+    }
+    if (failed) notes.push(`${failed} intro(s) could not be rendered and were left out.`);
+    if (!files.size) return new Map();
+
+    // Tunarr must scan the new files before a lineup can point at them.
+    const source = await this.tunarr.ensureSource([maker.tunarrDir]);
+    await this.tunarr.scanAndWait(source.id, 120_000, this.scanPollMs);
+    const fresh = (await this.tunarr.mediaSources()).find((s) => s.id === source.id) ?? source;
+    const lib = fresh.libraries.find((l) => (l.externalKey ?? '').replace(/\/+$/, '') === maker.tunarrDir);
+    if (!lib) throw new Error(`Tunarr has no library for ${maker.tunarrDir} yet`);
+    const programs = await this.tunarr.libraryPrograms(lib.id);
+    const byPath = new Map(programs.map((p) => [p.program?.externalId ?? '', p]));
+    const out = new Map<number, Intro>();
+    for (const [block, file] of files) {
+      const p = byPath.get(`${maker.tunarrDir}/${file}`);
+      if (p && p.duration > 0) out.set(block, { id: p.id, durationMs: p.duration, file, title: entries.find((e) => e.block === block)!.film.title });
+    }
+    if (out.size < files.size) notes.push(`${files.size - out.size} intro(s) were not found in Tunarr after the scan and were left out.`);
+    return out;
   }
 
   /** Rebuilds every switched-on channel whose refresh time has passed. */
@@ -313,7 +390,28 @@ type Entry = { block: number; film: Film; id: string; durationMs: number; item: 
  * a break runs until the first clock mark, and each programme is followed by
  * flex up to the next mark; Tunarr fills flex from the channel's filler.
  */
-export function assemble(entries: Entry[], startTime: number, padMinutes: number) {
+type Intro = { id: string; durationMs: number; file: string; title: string };
+
+/**
+ * Blocks (by index) that can take an intro: with padding, the break before
+ * the block must be long enough for one; without padding any block can.
+ */
+export function introSlots(entries: Entry[], lineup: ManualLineupItem[], padMinutes: number, minMs = 30_000): number[] {
+  const out: number[] = [];
+  let entry = 0;
+  for (let i = 0; i < lineup.length; i++) {
+    const item = lineup[i]!;
+    if (item.type !== 'content') continue;
+    const e = entries[entry++]!;
+    const firstOfBlock = entry === 1 || entries[entry - 2]!.block !== e.block;
+    if (!firstOfBlock) continue;
+    const prev = lineup[i - 1];
+    if (padMinutes === 0 || (prev?.type === 'flex' && prev.duration >= minMs)) out.push(e.block);
+  }
+  return out;
+}
+
+export function assemble(entries: Entry[], startTime: number, padMinutes: number, intros?: Map<number, Intro>) {
   const padMs = padMinutes * 60_000;
   const lineup: ManualLineupItem[] = [];
   const items: PlannedItem[] = [];
@@ -327,13 +425,28 @@ export function assemble(entries: Entry[], startTime: number, padMinutes: number
       cursor += lead;
     }
   }
-  for (const e of entries) {
+  entries.forEach((e, k) => {
+    const intro = intros?.get(e.block);
+    if (intro && (k === 0 || entries[k - 1]!.block !== e.block)) {
+      const prev = lineup[lineup.length - 1];
+      const introItem: PlannedItem = { programId: intro.id, kind: 'intro', title: `Host intro: ${intro.title}`, year: null, rating: null, minutes: Math.round(intro.durationMs / 6000) / 10, start: 0 };
+      if (!padMs) {
+        lineup.push({ type: 'content', id: intro.id, duration: intro.durationMs });
+        items.push({ ...introItem, start: cursor });
+        cursor += intro.durationMs;
+      } else if (prev?.type === 'flex' && prev.duration >= intro.durationMs + 1000) {
+        // Sit at the end of the break, so the feature still starts on its mark.
+        prev.duration -= intro.durationMs;
+        lineup.push({ type: 'content', id: intro.id, duration: intro.durationMs });
+        items.push({ ...introItem, start: cursor - intro.durationMs });
+      }
+    }
     lineup.push({ type: 'content', id: e.id, duration: e.durationMs });
     items.push({ ...e.item, start: cursor });
     const span = padMs ? Math.ceil(e.durationMs / padMs) * padMs : e.durationMs;
     if (span - e.durationMs >= 1000) lineup.push({ type: 'flex', duration: span - e.durationMs });
     cursor += span;
-  }
+  });
   return { lineup, items };
 }
 

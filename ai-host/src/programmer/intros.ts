@@ -1,0 +1,196 @@
+// AI host intro segments: a short voiced card that airs right before a feature
+// ("Tonight at 8: from 1979, a slow-burn classic..."), with trivia taken from
+// the Plex/Jellyfin metadata Tunarr holds: year, director, cast, studio,
+// rating, runtime, tagline. The programmer owns the lineup, so it places each
+// intro exactly in the break before its feature instead of leaving it to
+// Tunarr's random filler.
+//
+// Rendering reuses the station's clip renderer (render.ts) and voice (tts.ts)
+// unchanged, so upgrades there apply to intros too.
+
+import crypto from 'node:crypto';
+import { mkdir, readdir, rename, unlink } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import type { Llm } from '../llm.js';
+import type { Tts } from '../tts.js';
+import type { CardScript } from '../scripts.js';
+import { renderClip } from '../render.js';
+import { describeAirTime } from '../promos.js';
+import type { Film } from './catalog.js';
+
+export const INTROS_FOLDER = 'intros';
+
+export type IntroSubject = {
+  film: Film;
+  /** Air time of the feature (epoch ms). */
+  start: number;
+  /** Shows only: titles of the episodes in this block. */
+  episodes?: { season: number; episode: number; title: string }[];
+  channelName: string;
+  channelNumber: number;
+};
+
+const IntroSchema = z.object({
+  headline: z.string().min(1).max(80).optional(),
+  trivia: z.array(z.string().min(2).max(70)).max(3).default([]),
+  voiceover: z.string().min(10).max(400),
+});
+
+/** Facts the host may use. Only metadata, so nothing is made up. */
+export function factsFor(s: IntroSubject): string[] {
+  const f = s.film;
+  const facts: string[] = [];
+  if (f.year) facts.push(`Year: ${f.year}`);
+  if (f.directors.length) facts.push(`Directed by: ${f.directors.slice(0, 2).join(', ')}`);
+  if (f.actors.length) facts.push(`Starring: ${f.actors.slice(0, 3).join(', ')}`);
+  if (f.studios.length) facts.push(`Studio: ${f.studios[0]}`);
+  if (f.genres.length) facts.push(`Genres: ${f.genres.slice(0, 3).join(', ')}`);
+  if (f.rating) facts.push(`Rated: ${f.rating}`);
+  if (f.kind === 'movie') facts.push(`Runtime: ${Math.round(f.durationMs / 60_000)} minutes`);
+  if (s.episodes?.length) {
+    facts.push(
+      `Episodes tonight: ${s.episodes.map((e) => `S${e.season}E${e.episode}${e.title ? ` "${e.title}"` : ''}`).join('; ')}`,
+    );
+  }
+  if (f.summary) facts.push(`About it: ${f.summary.replace(/\s+/g, ' ').slice(0, 500)}`);
+  return facts;
+}
+
+/** On-screen trivia lines that need no AI. */
+export function templateTrivia(f: Film): string[] {
+  const lines: string[] = [];
+  const by = f.directors[0] ? `Directed by ${f.directors[0]}` : f.studios[0] ? f.studios[0] : '';
+  lines.push([f.year, by].filter(Boolean).join(' \u00b7 '));
+  if (f.actors.length) lines.push(`Starring ${f.actors.slice(0, 2).join(' & ')}`);
+  const meta = [f.rating, f.kind === 'movie' ? `${Math.round(f.durationMs / 60_000)} min` : '', f.genres.slice(0, 2).join(' / ')];
+  lines.push(meta.filter(Boolean).join(' \u00b7 '));
+  return lines.filter(Boolean).slice(0, 3);
+}
+
+export function templateVoiceover(s: IntroSubject, when: string): string {
+  const f = s.film;
+  if (f.kind === 'show') {
+    const n = s.episodes?.length ?? 1;
+    const ep = s.episodes?.[0];
+    return `${when}, ${n > 1 ? `${n} back-to-back episodes of` : ''} ${f.title}${ep?.title ? `, starting with "${ep.title}"` : ''}. Stay right here.`
+      .replace(/\s+/g, ' ')
+      .replace(' ,', ',');
+  }
+  const from = f.year ? `from ${f.year}` : '';
+  const by = f.directors[0] ? `${f.directors[0]}'s` : '';
+  const star = f.actors[0] ? `, starring ${f.actors.slice(0, 2).join(' and ')}` : '';
+  return `${when}: ${from ? `${from}, ` : ''}${by} ${f.title}${star}. Settle in. The feature starts now.`.replace(/\s+/g, ' ');
+}
+
+export class IntroMaker {
+  constructor(
+    private cfg: Config,
+    private llm: Llm,
+    private tts: Tts,
+  ) {}
+
+  get dir(): string {
+    return path.join(this.cfg.clips.dir, INTROS_FOLDER);
+  }
+
+  /** Where Tunarr sees the intros folder. */
+  get tunarrDir(): string {
+    return `${this.cfg.tunarr.clipsPath.replace(/\/+$/, '')}/${INTROS_FOLDER}`;
+  }
+
+  async script(s: IntroSubject): Promise<CardScript> {
+    const { cfg } = this;
+    const when = describeAirTime(s.start, s.start - 60_000, cfg.station.timezone, cfg.station.locale);
+    const facts = factsFor(s);
+    const reply = await this.llm.write(
+      [
+        `You are ${cfg.host.name}, the on-air host of "${cfg.station.name}", a personal TV station. ${cfg.host.persona}`,
+        `Station tagline: ${cfg.station.tagline}`,
+        'You introduce the next feature in a few warm, confident lines, like a classic TV movie host.',
+        'Use ONLY the facts given: never invent awards, box office, quotes or behind-the-scenes stories.',
+        'No spoilers beyond the summary. Answer with ONE JSON object only, no markdown fences.',
+      ].join('\n'),
+      [
+        `Introduce ${s.film.kind === 'show' ? 'this TV show block' : 'this movie'}: "${s.film.title}". It starts ${when} on channel ${s.channelNumber} (${s.channelName}).`,
+        ...facts,
+        'Return {"headline": "max 7 words", "trivia": ["up to 3 short on-screen fact lines, max 8 words each"], "voiceover": "35 to 50 words, mention the title and one or two of the facts"}.',
+      ].join('\n'),
+    );
+    const parsed = reply ? IntroSchema.safeParse(extract(reply)) : null;
+    const base = {
+      kind: 'promo' as const,
+      subline: when,
+      smallPrint: `Channel ${s.channelNumber} \u00b7 ${s.channelName}`,
+    };
+    if (parsed?.success) {
+      return {
+        ...base,
+        headline: s.film.title,
+        cards: parsed.data.trivia.length ? parsed.data.trivia : templateTrivia(s.film),
+        voiceover: parsed.data.voiceover,
+      };
+    }
+    return { ...base, headline: s.film.title, cards: templateTrivia(s.film), voiceover: templateVoiceover(s, when) };
+  }
+
+  /** Renders one intro into the intros folder; returns its file name there and length. */
+  async make(s: IntroSubject, channelId: string): Promise<{ file: string; seconds: number }> {
+    await mkdir(path.join(this.dir, '.tmp'), { recursive: true });
+    const script = await this.script(s);
+    const id = crypto.randomBytes(4).toString('hex');
+    const voiceTmp = path.join(this.dir, '.tmp', `${id}.wav`);
+    const videoTmp = path.join(this.dir, '.tmp', `${id}.mp4`);
+    try {
+      let voice: string | null = null;
+      try {
+        voice = await this.tts.speak(script.voiceover, voiceTmp);
+      } catch (err) {
+        console.warn(`[intros] voice failed, rendering without it: ${(err as Error).message}`);
+      }
+      const { seconds } = await renderClip(this.cfg.clips, { script, stationName: this.cfg.station.name, voicePath: voice, outPath: videoTmp });
+      const file = `${prefix(channelId)}${slugify(s.film.title)}-${id}.mp4`;
+      await rename(videoTmp, path.join(this.dir, file));
+      return { file, seconds };
+    } finally {
+      await unlink(voiceTmp).catch(() => undefined);
+      await unlink(videoTmp).catch(() => undefined);
+    }
+  }
+
+  /** Deletes this channel's intro files that the current lineup no longer uses. */
+  async prune(channelId: string, keep: Set<string>): Promise<number> {
+    let removed = 0;
+    let names: string[] = [];
+    try {
+      names = await readdir(this.dir);
+    } catch {
+      return 0;
+    }
+    for (const name of names) {
+      if (!name.startsWith(prefix(channelId)) || keep.has(name)) continue;
+      await unlink(path.join(this.dir, name)).catch(() => undefined);
+      removed++;
+    }
+    return removed;
+  }
+}
+
+const prefix = (channelId: string) => `intro-${channelId.slice(0, 8)}-`;
+
+function slugify(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'feature';
+}
+
+function extract(text: string): unknown {
+  const t = text.replace(/```(?:json)?/gi, '');
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) return null;
+  try {
+    return JSON.parse(t.slice(a, b + 1));
+  } catch {
+    return null;
+  }
+}

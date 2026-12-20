@@ -94,8 +94,9 @@ export class TunarrClient {
     };
   }
 
-  async ensureSource(): Promise<LocalSource> {
-    const wanted = Object.values(this.folderPaths());
+  /** `extraPaths`: more folders to keep in the source (e.g. the programmer's intros). */
+  async ensureSource(extraPaths: string[] = []): Promise<LocalSource> {
+    const wanted = [...Object.values(this.folderPaths()), ...extraPaths];
     const find = async () =>
       (await this.req<LocalSource[]>('GET', '/media-sources')).find((s) => s.type === 'local' && s.name === SOURCE_NAME);
     let source = await find();
