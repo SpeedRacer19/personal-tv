@@ -8,6 +8,22 @@ export function systemHtml(brand: Brand): string {
   const body = `
 <div class="stats" id="stats"></div>
 <div id="banners"></div>
+<section class="card card-pad tokens" id="tokens">
+  <h2 class="section-title">AI token limits</h2>
+  <p class="hint lead">Keep paid or metered AI APIs within a budget. When a limit is reached, clips use the built-in scripts and the programmer uses its built-in rules until the day or month resets. Tokens count what is sent plus what comes back. 0 means no limit.</p>
+  <div id="tok-banner"></div>
+  <div class="meters" id="tok-meters"></div>
+  <form id="tok-form" class="grid">
+    <div><label for="tok-daily">Tokens per day</label><input id="tok-daily" name="dailyTokens" type="number" min="0" step="1000" inputmode="numeric"><div class="hint">Resets at midnight, station time.</div></div>
+    <div><label for="tok-monthly">Tokens per month</label><input id="tok-monthly" name="monthlyTokens" type="number" min="0" step="10000" inputmode="numeric"><div class="hint">Resets on the 1st.</div></div>
+    <div><label for="tok-reply">Longest reply (tokens)</label><input id="tok-reply" name="maxOutputTokens" type="number" min="0" step="100" inputmode="numeric"><div class="hint">0 = provider default. Keep 1500+ for the programmer; thinking models need more.</div></div>
+  </form>
+  <div class="actions">
+    <button class="primary" id="tok-save" type="submit" form="tok-form">Save limits</button>
+    <button id="tok-reset" type="button" title="Forget the limits saved here and use LLM_DAILY_TOKEN_LIMIT, LLM_MONTHLY_TOKEN_LIMIT and LLM_MAX_OUTPUT_TOKENS">Use container settings</button>
+    <span class="status" id="tok-status"></span>
+  </div>
+</section>
 <div class="two">
   <section class="card card-pad"><h2 class="section-title">Station</h2><dl class="kv" id="station"></dl></section>
   <section class="card card-pad"><h2 class="section-title">Last clip pass</h2><dl class="kv" id="pass"></dl></section>
@@ -75,8 +91,73 @@ gen.addEventListener('click', async () => {
     load();
   }
 });
+const n = (x) => Number(x || 0).toLocaleString();
+const PURPOSE = { clips: 'Clip scripts', programmer: 'Lineup picks', intros: 'Feature intros' };
+let tokDirty = false;
+function meter(label, used, limit, sub) {
+  const c = node('div', 'meter');
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const top = node('div', 'meter-top');
+  top.append(node('span', 'lbl', label), node('span', 'val', n(used) + (limit > 0 ? ' / ' + n(limit) : '') + ' tokens'));
+  const bar = node('div', 'bar' + (pct >= 100 ? ' full' : pct >= 80 ? ' high' : ''));
+  const fill = node('div'); fill.style.width = (limit > 0 ? pct : 0) + '%'; bar.append(fill);
+  c.append(top, bar, node('div', 'hint', limit > 0 ? pct + '% used' + (sub ? ' · ' + sub : '') : 'No limit' + (sub ? ' · ' + sub : '')));
+  return c;
+}
+function showTokens(u) {
+  const l = u.limits;
+  const today = u.today, month = u.month;
+  const banners = [];
+  if (!u.active) banners.push(node('div', 'banner', 'No AI writer is set up (LLM_PROVIDER), so no tokens are used. Limits apply once one is.'));
+  if (u.blocked) banners.push(node('div', 'banner bad', 'Paused: ' + u.blocked + '. Using built-in scripts and rules until it resets.'));
+  $('#tok-banner').replaceChildren(...banners);
+  const parts = Object.entries(month.by || {}).filter(([, t]) => t.input + t.output > 0 || t.skipped > 0)
+    .map(([p, t]) => (PURPOSE[p] || p) + ' ' + n(t.input + t.output) + (t.skipped ? ' (' + t.skipped + ' skipped)' : ''));
+  $('#tok-meters').replaceChildren(
+    meter('Today', today.total, l.dailyTokens, today.calls + ' calls' + (today.skipped ? ', ' + today.skipped + ' skipped' : '')),
+    meter('This month', month.total, l.monthlyTokens, parts.join(' · ') || month.calls + ' calls'));
+  if (!tokDirty) {
+    $('#tok-daily').value = l.dailyTokens;
+    $('#tok-monthly').value = l.monthlyTokens;
+    $('#tok-reply').value = l.maxOutputTokens;
+  }
+  $('#tok-reset').hidden = !u.fromPage;
+  $('#tok-status').textContent = u.fromPage ? 'Saved on this page' : 'From container settings';
+}
+async function loadTokens() {
+  try {
+    const r = await fetch('/llm-usage');
+    showTokens(await r.json());
+  } catch (e) {
+    $('#tok-status').textContent = 'Could not read usage: ' + e.message;
+  }
+}
+$('#tok-form').addEventListener('input', () => { tokDirty = true; });
+async function saveTokens(body) {
+  const btn = $('#tok-save');
+  btn.disabled = true;
+  $('#tok-status').textContent = 'Saving…';
+  try {
+    const r = await fetch('/llm-usage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    tokDirty = false;
+    showTokens(j);
+    $('#tok-status').textContent = 'Saved';
+  } catch (e) {
+    $('#tok-status').textContent = 'Failed: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('#tok-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  saveTokens({ dailyTokens: $('#tok-daily').value, monthlyTokens: $('#tok-monthly').value, maxOutputTokens: $('#tok-reply').value });
+});
+$('#tok-reset').addEventListener('click', () => saveTokens({ reset: true }));
 load();
-setInterval(load, 30000);
+loadTokens();
+setInterval(() => { load(); loadTokens(); }, 30000);
 </script>`;
   return page({
     title: 'System',

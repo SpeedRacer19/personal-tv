@@ -138,6 +138,7 @@ export class IntroMaker {
         ...holidayLines(s, cfg.station.name),
         'Return {"headline": "max 7 words", "trivia": ["up to 3 short on-screen fact lines, max 8 words each"], "voiceover": "35 to 50 words, mention the title and one or two of the facts"}.',
       ].join('\n'),
+      { purpose: 'intros' },
     );
     const parsed = reply ? IntroSchema.safeParse(extract(reply)) : null;
     const base = {
