@@ -5,15 +5,18 @@
 //   POST /api/programmer/channels/:id/preview  plan a lineup without writing it
 //   POST /api/programmer/channels/:id/rebuild  plan and write it into Tunarr now
 //   POST /api/programmer/library/refresh     re-read the movie library from Tunarr
+//   PUT  /api/programmer/holidays/:id        add or edit a holiday
+//   DELETE /api/programmer/holidays/:id      delete a custom holiday, or reset a built-in one
 
 import type http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { facets, RATING_CHOICES } from './catalog.js';
+import { facets, ruleBreak, RATING_CHOICES } from './catalog.js';
 import { PlanSchema, CONTENTS, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
 import { defaultHours, type Programmer } from './index.js';
 import { fillShell } from '../ui/shell.js';
 import type { TunarrChannel } from '../tunarr.js';
+import { dayIn, holidayAt } from '../holidays.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
 
@@ -54,6 +57,19 @@ export function programmerRoutes(programmer: Programmer) {
         const c = await programmer.getCatalog(true);
         send(res, 200, { films: c.films.length, libraries: c.libraries.length });
         return true;
+      }
+      const hm = p.match(/^\/api\/programmer\/holidays\/([a-z0-9-]+)$/);
+      if (hm) {
+        if (req.method === 'PUT') {
+          const body = (await readBody(req)) as Record<string, unknown>;
+          send(res, 200, await programmer.holidays.put({ ...body, id: hm[1] }));
+          return true;
+        }
+        if (req.method === 'DELETE') {
+          await programmer.holidays.remove(hm[1]!);
+          send(res, 200, { ok: true });
+          return true;
+        }
       }
       const m = p.match(/^\/api\/programmer\/channels\/([\w-]+)(?:\/(preview|rebuild))?$/);
       if (m) {
@@ -116,10 +132,12 @@ async function overview(programmer: Programmer) {
     ...(cat ? facets(cat.films) : { genres: [], tags: [] }),
     choices: { ratings: RATING_CHOICES, contents: CONTENTS, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES },
     lastTick: programmer.lastTick,
+    holidays: holidayOverview(programmer),
     channels: channels.map((c) => {
       const plan = programmer.plans.plan(c.id);
       const st = programmer.plans.state(c.id);
       return {
+        holiday: plan.holiday && cat ? programmer.holidayFor(plan, cat.films.filter((f) => !ruleBreak(f, plan)), Date.now()).info : null,
         id: c.id,
         name: c.name,
         number: c.number,
@@ -130,6 +148,24 @@ async function overview(programmer: Programmer) {
         lastError: st.lastError ?? null,
         lastLineup: st.lastLineup ?? null,
       };
+    }),
+  };
+}
+
+/** The holiday list with each one's next date, and what is on now. */
+function holidayOverview(programmer: Programmer) {
+  const now = Date.now();
+  const all = programmer.holidays.all();
+  const y = new Date(now).getFullYear();
+  const h = holidayAt(all, now);
+  return {
+    current: h.current ? { id: h.current.holiday.id, name: h.current.holiday.name, day: h.current.day, until: h.current.end } : null,
+    next: h.next ? { id: h.next.holiday.id, name: h.next.holiday.name, day: h.next.day } : null,
+    today: h.today.map((o) => o.holiday.name),
+    list: all.map((hol) => {
+      const days = [y, y + 1].map((yr) => dayIn(hol.rule, yr)).filter((d): d is number => d !== null);
+      const nextDay = days.find((d) => d + hol.days * 86_400_000 > now) ?? null;
+      return { ...hol, builtIn: programmer.holidays.isBuiltIn(hol.id), nextDay };
     }),
   };
 }

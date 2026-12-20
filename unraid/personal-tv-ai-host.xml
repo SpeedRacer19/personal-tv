@@ -53,6 +53,7 @@
   <Config Name="Station IDs to keep" Target="KEEP_STATION_IDS" Default="6" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">6</Config>
   <Config Name="Commercials to keep" Target="KEEP_COMMERCIALS" Default="12" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">12</Config>
   <Config Name="Promos to keep" Target="KEEP_PROMOS" Default="8" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">8</Config>
+  <Config Name="Holiday greeting station IDs" Target="HOLIDAY_STATION_IDS" Default="2" Mode="" Description="Extra station IDs with the holiday greeting (Happy Veterans Day...) made on each holiday's own day for every channel. 0 = off." Type="Variable" Display="advanced" Required="false" Mask="false">2</Config>
   <Config Name="Longest commercial (seconds)" Target="MAX_COMMERCIAL_SECONDS" Default="30" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
   <Config Name="Minutes between passes" Target="GENERATE_EVERY_MINUTES" Default="60" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">60</Config>
   <Config Name="Promo channels" Target="PROMO_CHANNELS" Default="" Mode="" Description="Comma list of channel numbers to promote. Blank = all." Type="Variable" Display="advanced" Required="false" Mask="false"/>

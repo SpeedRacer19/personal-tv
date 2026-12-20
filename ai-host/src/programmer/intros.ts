@@ -35,6 +35,8 @@ export type IntroSubject = {
   episodes?: { season: number; episode: number; title: string }[];
   channelName: string;
   channelNumber: number;
+  /** Holiday channels: the holiday, and whether the feature airs on the day itself. */
+  holiday?: { name: string; greeting: string; onTheDay: boolean };
 };
 
 const IntroSchema = z.object({
@@ -74,7 +76,19 @@ export function templateTrivia(f: Film): string[] {
   return lines.filter(Boolean).slice(0, 3);
 }
 
-export function templateVoiceover(s: IntroSubject, when: string): string {
+/** "Happy Veterans Day from Jaeger Picture Show!" on the day itself, else nothing. */
+export function holidayGreeting(s: IntroSubject, stationName: string): string {
+  const h = s.holiday;
+  if (!h?.onTheDay) return '';
+  return `${h.greeting || `Happy ${h.name}`} from ${stationName}!`;
+}
+
+export function templateVoiceover(s: IntroSubject, when: string, stationName = ''): string {
+  const hello = holidayGreeting(s, stationName);
+  return hello ? `${hello} ${plainVoiceover(s, when)}` : plainVoiceover(s, when);
+}
+
+function plainVoiceover(s: IntroSubject, when: string): string {
   const f = s.film;
   if (f.kind === 'show') {
     const n = s.episodes?.length ?? 1;
@@ -121,26 +135,32 @@ export class IntroMaker {
       [
         `Introduce ${s.film.kind === 'show' ? 'this TV show block' : 'this movie'}: "${s.film.title}". It starts ${when} on channel ${s.channelNumber} (${s.channelName}).`,
         ...facts,
+        ...holidayLines(s, cfg.station.name),
         'Return {"headline": "max 7 words", "trivia": ["up to 3 short on-screen fact lines, max 8 words each"], "voiceover": "35 to 50 words, mention the title and one or two of the facts"}.',
       ].join('\n'),
     );
     const parsed = reply ? IntroSchema.safeParse(extract(reply)) : null;
     const base = {
       kind: 'promo' as const,
-      tag: s.film.kind === 'show' ? 'UP NEXT' : 'FEATURE PRESENTATION',
+      tag: s.holiday
+        ? (s.holiday.onTheDay ? s.holiday.greeting || `Happy ${s.holiday.name}` : `${s.holiday.name} feature`).toUpperCase()
+        : s.film.kind === 'show' ? 'UP NEXT' : 'FEATURE PRESENTATION',
       subline: when,
       channelBug: `CH ${s.channelNumber} \u00b7 ${s.channelName.toUpperCase()}`,
       smallPrint: [cfg.station.name, cfg.station.tagline].filter(Boolean).join(' \u00b7 '),
     };
     if (parsed?.success) {
+      // Make sure the day-of greeting is said even if the model left it out.
+      const hello = holidayGreeting(s, cfg.station.name);
+      const said = hello && parsed.data.voiceover.toLowerCase().includes((s.holiday!.greeting || s.holiday!.name).toLowerCase());
       return {
         ...base,
         headline: s.film.title,
         cards: parsed.data.trivia.length ? parsed.data.trivia : templateTrivia(s.film),
-        voiceover: parsed.data.voiceover,
+        voiceover: hello && !said ? `${hello} ${parsed.data.voiceover}` : parsed.data.voiceover,
       };
     }
-    return { ...base, headline: s.film.title, cards: templateTrivia(s.film), voiceover: templateVoiceover(s, when) };
+    return { ...base, headline: s.film.title, cards: templateTrivia(s.film), voiceover: templateVoiceover(s, when, cfg.station.name) };
   }
 
   /** Renders one intro into the intros folder; returns its file name there and length. */
@@ -223,4 +243,13 @@ function extract(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** Prompt lines for a holiday channel's intro. */
+function holidayLines(s: IntroSubject, stationName: string): string[] {
+  const h = s.holiday;
+  if (!h) return [];
+  return h.onTheDay
+    ? [`It airs on ${h.name} itself, as part of the channel's ${h.name} programming. Open with "${h.greeting || `Happy ${h.name}`} from ${stationName}!"`]
+    : [`It is part of the channel's ${h.name} programming, in the run-up to ${h.name}. You may mention that, briefly.`];
 }
