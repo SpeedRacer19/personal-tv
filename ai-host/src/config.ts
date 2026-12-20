@@ -58,7 +58,8 @@ export function loadConfig() {
       piperSpeed: num('PIPER_SPEED', 1.0),
       openaiBaseUrl: str('TTS_BASE_URL', 'https://api.openai.com/v1'),
       openaiApiKey: str('TTS_API_KEY', ''),
-      openaiModel: str('TTS_MODEL', 'tts-1'),
+      openaiModel: str('TTS_MODEL', 'gpt-4o-mini-tts'),
+      openaiInstructions: str('TTS_INSTRUCTIONS', 'Speak like a warm, upbeat TV announcer.'),
       openaiVoice: str('TTS_VOICE', 'alloy'),
     },
     clips: {

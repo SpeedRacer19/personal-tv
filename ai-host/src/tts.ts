@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from './config.js';
+import { retiredModelHint } from './llm.js';
 
 export type Tts = {
   label: string;
@@ -25,6 +26,13 @@ export function createTts(cfg: Config['tts']): Tts {
         console.warn('[tts] TTS_ENGINE=openai needs TTS_API_KEY for OpenAI; using the built-in Piper voice instead');
         return createTts({ ...cfg, engine: 'piper' });
       }
+      if (/api\.openai\.com/.test(cfg.openaiBaseUrl) && Date.now() < Date.parse('2027-01-07')) {
+        console.warn(
+          '[tts] Note: OpenAI shuts down its speech models (tts-1, tts-1-hd, gpt-4o-mini-tts) on 2027-01-06. ' +
+            'After that the built-in Piper voice takes over automatically. A self-hosted Kokoro-FastAPI server keeps working.',
+        );
+      }
+      let hinted = false;
       return {
         label: `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice}), Piper fallback`,
         // A clip should never go out silent: if the speech server fails, use Piper.
@@ -32,7 +40,13 @@ export function createTts(cfg: Config['tts']): Tts {
           try {
             return await openaiSpeak(cfg, t, o);
           } catch (err) {
-            console.warn(`[tts] speech server failed (${(err as Error).message.slice(0, 160)}); using Piper`);
+            const msg = (err as Error).message;
+            console.warn(`[tts] speech server failed (${msg.slice(0, 160)}); using Piper`);
+            const hint = retiredModelHint(msg, 'TTS_MODEL');
+            if (hint && !hinted) {
+              hinted = true;
+              console.warn(hint);
+            }
             return piperSpeak(cfg, t, o);
           }
         },
@@ -72,7 +86,14 @@ async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string): P
       'Content-Type': 'application/json',
       ...(cfg.openaiApiKey ? { Authorization: `Bearer ${cfg.openaiApiKey}` } : {}),
     },
-    body: JSON.stringify({ model: cfg.openaiModel, voice: cfg.openaiVoice, input: text, response_format: 'wav' }),
+    body: JSON.stringify({
+      model: cfg.openaiModel,
+      voice: cfg.openaiVoice,
+      input: text,
+      response_format: 'wav',
+      // gpt-4o-mini-tts takes a speaking style; other servers don't need it.
+      ...(/^gpt-.*tts/.test(cfg.openaiModel) && cfg.openaiInstructions ? { instructions: cfg.openaiInstructions } : {}),
+    }),
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) throw new Error(`TTS HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
