@@ -54,6 +54,8 @@ services:
     volumes:
       # Host folder for clips. Tunarr must mount this same folder.
       - ${CLIPS_HOST_DIR:-./data/clips}:/clips
+      # Optional royalty-free music for clip beds (empty = generated groove).
+      - ${MUSIC_HOST_DIR:-./data/music}:/music:ro
 
   # Optional: a local LLM so no cloud key is needed. Start it with
   #   docker compose --profile ollama up -d
