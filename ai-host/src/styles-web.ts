@@ -91,8 +91,7 @@ export function stylesRoutes(station: Station, brand: Brand) {
 
 export function stylesHtml(brand: Brand): string {
   const body = `
-<p class="hint lead">What the AI host makes between programmes. Each style is a kind of clip: what to write, how it looks and who reads it.
-Switch styles on and off, change how often each comes up, edit the writing brief, or add your own. New clips use the styles from the next clip pass.</p>
+<p class="hint lead">Each style is a kind of clip: what to write, how it looks and who reads it. Switch styles on and off, change how often each comes up, edit the writing brief, or add your own. New clips use the styles from the next clip pass.</p>
 <div id="banner"></div>
 <section class="card card-pad" style="margin-bottom:24px">
   <h2 class="section-title">All fake commercials</h2>
