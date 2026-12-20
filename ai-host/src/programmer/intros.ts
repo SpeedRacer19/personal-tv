@@ -161,7 +161,7 @@ export class IntroMaker {
       }
       let voice: string | null = null;
       try {
-        voice = await this.tts.speak(script.voiceover, voiceTmp);
+        voice = await this.tts.speak(script.voiceover, voiceTmp, 'intro');
       } catch (err) {
         console.warn(`[intros] voice failed, rendering without it: ${(err as Error).message}`);
       }
