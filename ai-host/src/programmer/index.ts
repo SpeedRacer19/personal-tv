@@ -14,6 +14,7 @@ import { loadCatalog, ruleBreak, type Catalog, type Film } from './catalog.js';
 import { describeMoodRules, flowOrder, moodBreak, moodRules, moodScore, readMood } from './mood.js';
 import { PlanStore, type Plan, type PlannedItem } from './plans.js';
 import { IntroMaker, type IntroSubject } from './intros.js';
+import { HolidayStore, holidayAt, holidayScore, type Occurrence } from '../holidays.js';
 
 const CATALOG_TTL_MS = 10 * 60_000;
 const HISTORY_KEEP_MS = 90 * 86_400_000;
@@ -34,6 +35,22 @@ export type BuildResult = {
   moodRules: string[];
   /** When the next scheduled rebuild replaces this lineup (null = manual). */
   nextRebuildAt: number | null;
+  /** Holiday channels: what this lineup plays and what comes next. */
+  holiday: HolidayInfo | null;
+};
+
+export type HolidayInfo = {
+  /** null = no holiday now (gaps on), the channel's mood plays. */
+  name: string | null;
+  id: string | null;
+  since: number | null;
+  /** When the holiday's last day ends. */
+  until: number | null;
+  /** Its actual day. */
+  day: number | null;
+  matches: number;
+  next: { name: string; day: number; startsAt: number } | null;
+  skipped: string[];
 };
 
 export class Programmer {
@@ -42,6 +59,8 @@ export class Programmer {
   private catalogLoad: Promise<Catalog> | null = null;
   private catalogError: string | null = null;
   private catalogFileTried = false;
+  /** The holiday list (holidays.json beside programmer.json). */
+  holidays: HolidayStore;
   private busy = new Map<string, Promise<BuildResult>>();
   lastTick: { at: number; ran: string[]; errors: string[] } | null = null;
   /** How often to poll Tunarr's scan status after rendering intros. */
@@ -56,6 +75,61 @@ export class Programmer {
     readonly intros: IntroMaker | null = null,
   ) {
     this.plans = plans ?? new PlanStore(cfg.programmer.file);
+    this.holidays = new HolidayStore(path.join(path.dirname(cfg.programmer.file), 'holidays.json'));
+  }
+
+  /**
+   * Which holiday a holiday channel plays at `now`, skipping holidays with too
+   * few matching titles among `films` (those that pass the channel's rules).
+   */
+  holidayFor(plan: Plan, films: Film[], now: number): { occ: Occurrence | null; info: HolidayInfo; score: Map<string, number> } {
+    const skip = new Set<string>();
+    const skipped: string[] = [];
+    const all = this.holidays.all();
+    for (let guard = 0; guard < 60; guard++) {
+      const h = holidayAt(all, now, { gaps: plan.holidayGaps, skip });
+      const occ = h.current;
+      if (!occ) {
+        const nx = h.next;
+        return {
+          occ: null,
+          score: new Map(),
+          info: { name: null, id: null, since: null, until: null, day: null, matches: 0, skipped, next: nx ? { name: nx.holiday.name, day: nx.day, startsAt: plan.holidayGaps ? nx.leadStart : nx.day } : null },
+        };
+      }
+      const score = new Map<string, number>();
+      for (const f of films) {
+        const v = holidayScore(f, occ.holiday);
+        if (v > 0) score.set(f.id, v);
+      }
+      if (score.size >= plan.holidayMinTitles) {
+        // What follows it, also skipping holidays this channel can't fill.
+        let nx = h.next;
+        const seen = new Set(skip);
+        while (nx && films.filter((f) => holidayScore(f, nx!.holiday) > 0).length < plan.holidayMinTitles) {
+          seen.add(nx.holiday.id);
+          nx = holidayAt(all, occ.end, { gaps: plan.holidayGaps, skip: seen }).current;
+          if (seen.size > 60) nx = null;
+        }
+        return {
+          occ,
+          score,
+          info: {
+            name: occ.holiday.name,
+            id: occ.holiday.id,
+            since: h.since,
+            until: occ.end,
+            day: occ.day,
+            matches: score.size,
+            skipped,
+            next: nx ? { name: nx.holiday.name, day: nx.day, startsAt: plan.holidayGaps ? nx.leadStart : occ.end } : null,
+          },
+        };
+      }
+      skip.add(occ.holiday.id);
+      skipped.push(`${occ.holiday.name} (${score.size} matching title${score.size === 1 ? '' : 's'})`);
+    }
+    return { occ: null, score: new Map(), info: { name: null, id: null, since: null, until: null, day: null, matches: 0, skipped, next: null } };
   }
 
   get usesAi(): boolean {
@@ -158,10 +232,28 @@ export class Programmer {
       if (at > now || now - at > HISTORY_KEEP_MS) delete state.history[id];
     }
 
+    // Holiday channels play the current holiday's titles; the channel's own
+    // mood is used only between holidays, and only with gaps switched on.
+    let holiday: ReturnType<Programmer['holidayFor']> | null = null;
+    if (plan.holiday) {
+      holiday = this.holidayFor(plan, catalog.films.filter((f) => !ruleBreak(f, plan)), now);
+      if (holiday.info.skipped.length) notes.push(`Skipped for too few matching titles: ${holiday.info.skipped.join(', ')}.`);
+      if (!holiday.occ) {
+        if (!plan.holidayGaps) {
+          throw new Error(
+            `No enabled holiday has at least ${plan.holidayMinTitles} matching titles that pass this channel\u2019s rules. Add Kometa labels or collections (e.g. "Christmas"), add keywords to the holidays, or lower the minimum.`,
+          );
+        }
+        notes.push(`No holiday right now, so the channel\u2019s mood plays${holiday.info.next ? ` until ${holiday.info.next.name} starts ${describeTime(holiday.info.next.startsAt)}` : ''}.`);
+      }
+    }
+    const occ = holiday?.occ ?? null;
+    const moodText = occ ? `${occ.holiday.name}: ${occ.holiday.mood || occ.holiday.name}. Choose only titles that truly fit ${occ.holiday.name}.` : plan.mood;
+
     // Decades and genres the mood names are rules too (unless switched off), so
     // "80s comedy" never drifts into a 1958 musical.
-    const mood = readMood(plan.mood);
-    const mRules = plan.moodRules
+    const mood = readMood(occ ? occ.holiday.mood : plan.mood);
+    const mRules = plan.moodRules && !occ
       ? moodRules(mood, { yearsSetByPlan: plan.yearFrom !== null || plan.yearTo !== null })
       : { years: [], genres: [], notGenres: [] };
     const moodRuleText = describeMoodRules(mRules);
@@ -196,13 +288,20 @@ export class Programmer {
     // (each return ranks lower, so in a mixed channel shows come back about daily).
     const maxCopies = (f: Film) => (f.kind === 'show' ? Math.max(1, Math.ceil((f.episodes?.length ?? 1) / blockSize(f))) : 1);
 
-    const score = new Map(eligible.map((f) => [f.id, moodScore(f, mood)]));
+    // On a holiday, only titles that match it count, ranked by how well.
+    const score = new Map(
+      eligible.map((f) => {
+        if (!occ) return [f.id, moodScore(f, mood)];
+        const h = holiday!.score.get(f.id) ?? 0;
+        return [f.id, h > 0 ? h + Math.max(0, moodScore(f, mood)) * 0.5 : 0];
+      }),
+    );
     const sc = (f: Film) => score.get(f.id) ?? 0;
     // Only titles that fit the mood fill the lineup. If the mood gives any signal,
     // titles scoring zero or below stay out, even if that leaves the lineup short.
     const fits = eligible.filter((f) => sc(f) > 0);
     const onMood = fits.length ? fits : eligible;
-    if (fits.length && fits.length < eligible.length) excluded['off mood'] = eligible.length - fits.length;
+    if (fits.length && fits.length < eligible.length) excluded[occ ? `not ${occ.holiday.name}` : 'off mood'] = eligible.length - fits.length;
 
     // Rank: mood fit plus jitter; movies still in cooldown go to the back; a
     // show's later blocks rank a little lower each time.
@@ -240,7 +339,7 @@ export class Programmer {
       const avg = unique.reduce((s, f) => s + slot(f), 0) / unique.length;
       const targetCount = Math.max(1, Math.ceil(targetMs / avg));
       const pool = unique.slice(0, Math.min(this.cfg.programmer.maxPool, Math.max(40, Math.ceil(targetCount * 2.5))));
-      const ai = await aiPick(this.llm, channel.name, plan.mood, pool, targetCount, {
+      const ai = await aiPick(this.llm, channel.name, moodText, pool, targetCount, {
         timeoutMs: this.cfg.programmer.llmTimeoutMs,
         maxCopies,
         blockSize,
@@ -353,7 +452,7 @@ export class Programmer {
       } else if (slots.length) {
         if (why) notes.push(`Host intros for ${slots.length} of ${features} features.${why}`);
         try {
-          const made = await this.makeIntros(channel, entries, items, slots, notes);
+          const made = await this.makeIntros(channel, entries, items, slots, notes, occ);
           introFiles = new Set([...made.values()].map((m) => m.file));
           if (made.size) ({ lineup, items } = assemble(entries, startTime, plan.padMinutes, made));
         } catch (err) {
@@ -384,6 +483,7 @@ export class Programmer {
       state.shows = nextShows;
       state.lastRunAt = now;
       state.lastError = undefined;
+      state.holiday = plan.holiday ? occ?.holiday.id ?? '' : undefined;
       state.lastLineup = { builtAt: now, method, theme, items, note: notes.join(' ') || undefined };
       await this.plans.save();
       console.log(`[programmer] ${channel.number} ${channel.name}: wrote ${items.length} programmes (${method})`);
@@ -403,6 +503,7 @@ export class Programmer {
       notes,
       moodRules: moodRuleText,
       nextRebuildAt,
+      holiday: holiday?.info ?? null,
     };
   }
 
@@ -413,6 +514,7 @@ export class Programmer {
     items: PlannedItem[],
     blocks: number[],
     notes: string[],
+    occ: Occurrence | null = null,
   ): Promise<Map<number, Intro>> {
     const maker = this.intros!;
     const files = new Map<number, string>();
@@ -426,6 +528,9 @@ export class Programmer {
         start: items[first]!.start,
         channelName: channel.name,
         channelNumber: channel.number,
+        holiday: occ
+          ? { name: occ.holiday.name, greeting: occ.holiday.greeting, onTheDay: items[first]!.start >= occ.day && items[first]!.start < occ.end }
+          : undefined,
         episodes:
           film.kind === 'show'
             ? entries
@@ -461,6 +566,14 @@ export class Programmer {
     return out;
   }
 
+  /** Whether the holiday a channel should play now differs from the one its last build played. */
+  private holidayChanged(channelId: string, plan: Plan, now: number): boolean {
+    const was = this.plans.state(channelId).holiday;
+    if (was === undefined || !this.catalog) return false;
+    const films = this.catalog.films.filter((f) => !ruleBreak(f, plan));
+    return (this.holidayFor(plan, films, now).occ?.holiday.id ?? '') !== was;
+  }
+
   /** Rebuilds every switched-on channel whose refresh time has passed. */
   async tick(now = Date.now()): Promise<void> {
     const ran: string[] = [];
@@ -476,7 +589,10 @@ export class Programmer {
       if (!this.plans.hasPlan(ch.id)) continue;
       const plan = this.plans.plan(ch.id);
       const state = this.plans.state(ch.id);
-      if (!isDue(plan, state.lastRunAt, now)) continue;
+      // Holiday channels also rebuild the moment their holiday changes.
+      const holidayChanged =
+        plan.enabled && plan.holiday && this.cfg.programmer.enabled && state.lastRunAt !== undefined && this.holidayChanged(ch.id, plan, now);
+      if (!isDue(plan, state.lastRunAt, now) && !holidayChanged) continue;
       try {
         await this.build(ch.id, { write: true, now });
         ran.push(ch.name);

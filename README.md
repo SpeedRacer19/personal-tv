@@ -139,6 +139,17 @@ What it does in Tunarr: it reads the movies and shows Tunarr already imported fr
 - **Host intros.** With **Host introduces each feature** on (the default), each time a lineup is written the host records a short voiced card for every feature that airs before the next scheduled rebuild (later features are a spare that the rebuild replaces before they air; `PROGRAMMER_INTROS_PER_BUILD` can cap it): *"Tonight at 8:00 PM: from 1979, Ridley Scott's Alien, starring Sigourney Weaver and Tom Skerritt."* Trivia comes only from your Plex/Jellyfin metadata (year, director, cast, studio, rating, runtime, summary), and with an LLM the host writes it in its persona without making anything up. Each intro goes at the very end of the break before its feature, so the feature still starts on its mark. Intros are written to `intros/` in the clips folder, scanned into Tunarr, and deleted when the channel is rebuilt. They share the promos' look: the title's backdrop and poster from Tunarr, a music bed, a FEATURE PRESENTATION tag and the channel bug.
 - Plans and history are saved in `programmer.json` in the clips folder. A copy of the library list is kept in `programmer-library.json` beside it, so the page opens at once (also after a restart) and the list refreshes in the background every 10 minutes.
 
+### Holiday channel
+
+Tick **Holiday channel** on a channel and it plays whatever holiday is current, then moves straight on to the next one when it ends: Halloween, then Veterans Day, Thanksgiving, Christmas, New Year's, and so on. The holiday list is at the bottom of the page. It comes with the US holidays (with movable dates such as Thanksgiving, Memorial Day, Labor Day and Easter worked out each year) plus Halloween, Valentine's and St. Patrick's Day. Songkran, Loy Krathong and Lunar New Year are listed but switched off. Each holiday can be switched on or off and edited, and you can add your own with a fixed date, an nth weekday, an offset from Easter, a moon phase or a list of dates. Dates follow the station's time zone (`TZ`).
+
+- **Which titles fit.** A title matches a holiday through its Plex/Jellyfin **labels or collections** (strongest, for example Kometa's "Christmas" collection), its genres (War for Veterans Day, Horror for Halloween), and words in its title or summary. With an LLM, the model picks the titles that truly fit from those matches. The channel's own rules still apply, so a kids holiday channel with a G limit stays G.
+- **Thin holidays are skipped.** A holiday with fewer matching titles than the channel's minimum (3 by default) is skipped, and the channel plays the next one instead. The page says which holiday is playing, how many titles match, what comes next, and what was skipped.
+- **Switching over.** The channel rebuilds within a few minutes of a holiday changing, whatever its rebuild schedule.
+- **Rest between holidays (optional, off by default).** Holidays then play only in their lead-in window (Christmas from December 1, Halloween from October 1, 3 days for most), and the channel's mood plays in between.
+- **Greetings.** On a holiday's own day the host opens each intro with its greeting (*"Happy Veterans Day from Jaeger Picture Show!"*), and the station makes a few extra station IDs with the greeting for every channel (`HOLIDAY_STATION_IDS`, 2 by default, 0 = off). They're deleted when the day ends.
+- The list is saved in `holidays.json` in the clips folder.
+
 ## Local LLM (no cloud key)
 
 Both the clip writer and the programmer can use a model running on your own hardware:
