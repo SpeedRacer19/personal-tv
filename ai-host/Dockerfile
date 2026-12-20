@@ -45,6 +45,35 @@ RUN if [ "$INSTALL_PIPER" = "true" ]; then \
       test -s /tmp/piper-smoke.wav && rm /tmp/piper-smoke.wav; \
     fi
 
+# --- Kokoro (all-in-one image only) -------------------------------------------
+# INSTALL_KOKORO=true builds the :aio image: Kokoro v1.0 (int8, ~92 MB model +
+# 28 MB voices) run by kokoro-onnx in a Python venv, the same engine Sub/Wave
+# runs in-process. Adds roughly 300 MB. Pinned versions and checksums; one
+# sentence is spoken at build time so a broken install fails the build.
+ARG INSTALL_KOKORO=false
+ARG KOKORO_ONNX_VERSION=0.6.1
+ARG KOKORO_MODEL_RELEASE=model-files-v1.0
+ARG KOKORO_MODEL_SHA256=6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb
+ARG KOKORO_VOICES_SHA256=bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+COPY kokoro /app/kokoro
+RUN if [ "$INSTALL_KOKORO" = "true" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends python3 python3-venv && \
+      rm -rf /var/lib/apt/lists/* && \
+      python3 -m venv /opt/kokoro/venv && \
+      /opt/kokoro/venv/bin/pip install --no-cache-dir "kokoro-onnx==${KOKORO_ONNX_VERSION}" && \
+      base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/${KOKORO_MODEL_RELEASE} && \
+      wget -q ${WGET_RETRY} -O /opt/kokoro/kokoro-v1.0.int8.onnx $base/kokoro-v1.0.int8.onnx && \
+      wget -q ${WGET_RETRY} -O /opt/kokoro/voices-v1.0.bin $base/voices-v1.0.bin && \
+      echo "${KOKORO_MODEL_SHA256}  /opt/kokoro/kokoro-v1.0.int8.onnx" | sha256sum -c - && \
+      echo "${KOKORO_VOICES_SHA256}  /opt/kokoro/voices-v1.0.bin" | sha256sum -c - && \
+      echo '{"out":"/tmp/kokoro-smoke.wav","chunks":[{"text":"You are watching your own station.","voice":"am_michael"}]}' \
+        | /opt/kokoro/venv/bin/python -I /app/kokoro/speak.py && \
+      test -s /tmp/kokoro-smoke.wav && rm /tmp/kokoro-smoke.wav; \
+    fi
+# The aio image speaks with Kokoro unless TTS_ENGINE says otherwise.
+ARG DEFAULT_TTS_ENGINE=piper
+ENV TTS_ENGINE=${DEFAULT_TTS_ENGINE}
+
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

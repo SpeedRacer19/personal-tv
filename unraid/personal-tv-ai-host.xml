@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/SpeedRacer19/personal-tv</Support>
   <Project>https://github.com/SpeedRacer19/personal-tv</Project>
-  <Overview>AI host for a Tunarr TV station. Writes, voices and renders station IDs, promos for upcoming shows and short fake commercials, and keeps them in Tunarr filler lists ("AI Host · ..."). Its web page (WebUI) is the AI programmer: give each channel a mood and rules, and it picks and orders movies that flow and writes them into the channel. Tunarr must mount the same clips folder (read-only) at the path given in "Tunarr clips path".</Overview>
+  <Overview>AI host for a Tunarr TV station (lite image: Piper voice built in, better voices from Sub/Wave or an OpenAI-compatible server; for Kokoro built in use the personal-tv-ai-host-aio template). Writes, voices and renders station IDs, promos for upcoming shows and short fake commercials, and keeps them in Tunarr filler lists ("AI Host · ..."). Its web page (WebUI) is the AI programmer: give each channel a mood and rules, and it picks and orders movies that flow and writes them into the channel. Tunarr must mount the same clips folder (read-only) at the path given in "Tunarr clips path".</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:8090]/</WebUI>
   <TemplateURL/>
