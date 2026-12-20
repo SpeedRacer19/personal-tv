@@ -55,21 +55,31 @@ async function api(method, path, body) {
   return j;
 }
 
-async function load() {
+async function load(onlyLibrary = false) {
+  let d;
   try {
-    data = await api('GET', '/api/programmer');
+    d = await api('GET', '/api/programmer');
   } catch (e) {
     $('#meta').textContent = '';
     $('#banners').replaceChildren(banner('Could not reach Tunarr: ' + e.message, true));
     return;
   }
-  $('#meta').textContent = `Times in ${data.timezone}`;
+  // While the library is being read, keep polling, but only refresh the
+  // library facts so nothing the user is typing gets redrawn.
+  const firstLibrary = onlyLibrary && data && !data.catalogLoadedAt && d.catalogLoadedAt;
+  if (onlyLibrary && data) { data = { ...data, ...d, channels: data.channels }; } else { data = d; }
+  // The first time the library arrives, redraw the cards (for the library
+  // list) unless the user is editing one.
+  if (firstLibrary && !$('#channels').contains(document.activeElement)) onlyLibrary = false;
+  const reading = !data.films && data.catalogLoading;
+  $('#meta').textContent = reading ? 'Reading the library from Tunarr (this can take a minute on big libraries)'
+    : `${data.catalogLoading ? 'Refreshing the library · ' : ''}Times in ${data.timezone}`;
   const managed = data.channels.filter((c) => c.plan.enabled).length;
   const failing = data.channels.filter((c) => c.lastError).length;
   const tick = data.lastTick;
   $('#stats').replaceChildren(
-    stat('film', 'Movies', data.movies.toLocaleString(), data.libraries.length ? `${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}` : 'in Tunarr'),
-    stat('tv', 'TV shows', data.shows.toLocaleString(), 'in Tunarr'),
+    stat('film', 'Movies', reading ? 'Reading…' : data.movies.toLocaleString(), data.libraries.length ? `${data.libraries.length} ${data.libraries.length === 1 ? 'library' : 'libraries'}` : 'in Tunarr', reading),
+    stat('tv', 'TV shows', reading ? 'Reading…' : data.shows.toLocaleString(), 'in Tunarr', reading),
     stat('tower', 'Managed channels', `${managed} of ${data.channels.length}`, failing ? `${failing} with errors` : data.enabled ? 'Scheduled rebuilds on' : 'Scheduled rebuilds off'),
     stat('bot', 'Programmer', data.ai || 'Built-in', data.ai ? 'AI picks and orders' : 'No AI key set', true),
     stat('clock', 'Last check', tick ? fmtTime(tick.at) : 'Not yet', tick ? (tick.errors.length ? `${tick.errors.length} errors` : tick.ran.length ? `Rebuilt ${tick.ran.length}` : 'Nothing due') : 'Runs every few minutes', true));
@@ -81,7 +91,8 @@ async function load() {
   if (data.skippedNoDuration) banners.append(banner(`${data.skippedNoDuration} movies have no length in Tunarr and are skipped. In Plex, run Analyze on them, then rescan the library in Tunarr.`));
   $('#genres').replaceChildren(...data.genres.map((g) => el('option', { value: g.name })));
   $('#tags').replaceChildren(...data.tags.map((g) => el('option', { value: g.name })));
-  $('#channels').replaceChildren(...(data.channels.length ? data.channels.map(channelCard) : [el('div', { class: 'empty', text: 'No channels in Tunarr yet. Create one in Tunarr and it shows up here.' })]));
+  if (!onlyLibrary) $('#channels').replaceChildren(...(data.channels.length ? data.channels.map(channelCard) : [el('div', { class: 'empty', text: 'No channels in Tunarr yet. Create one in Tunarr and it shows up here.' })]));
+  if (data.catalogLoading) setTimeout(() => load(true), 5000);
 }
 
 function stat(ico, label, value, sub, small) {

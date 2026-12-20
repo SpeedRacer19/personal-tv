@@ -33,6 +33,8 @@ console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? c
 
 await station.store.load();
 await programmer.plans.load();
+// Read the library in the background so the page has it when first opened.
+void programmer.getCatalog().catch((err) => console.warn(`[programmer] library read failed: ${(err as Error).message}`));
 
 if (process.argv.includes('--once')) {
   const r = await station.pass();

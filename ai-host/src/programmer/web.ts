@@ -13,6 +13,7 @@ import { facets, RATING_CHOICES } from './catalog.js';
 import { PlanSchema, CONTENTS, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
 import { defaultHours, type Programmer } from './index.js';
 import { fillShell } from '../ui/shell.js';
+import type { TunarrChannel } from '../tunarr.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
 
@@ -79,17 +80,34 @@ export function programmerRoutes(programmer: Programmer) {
   };
 }
 
+const knownChannels = new WeakMap<Programmer, TunarrChannel[]>();
+
+/**
+ * Tunarr's channel list, but never more than a few seconds' wait: when Tunarr
+ * is slow (busy scanning) the last list we saw is used instead.
+ */
+async function channelList(programmer: Programmer): Promise<TunarrChannel[]> {
+  const fresh = programmer.tunarr.channels().then((c) => {
+    knownChannels.set(programmer, c);
+    return c;
+  });
+  const fallback = knownChannels.get(programmer);
+  if (!fallback) return fresh;
+  fresh.catch(() => {});
+  return Promise.race([fresh, new Promise<TunarrChannel[]>((r) => setTimeout(() => r(fallback), 4000).unref())]);
+}
+
 async function overview(programmer: Programmer) {
-  const [channels, catalog] = await Promise.all([
-    programmer.tunarr.channels(),
-    programmer.getCatalog().catch((err: Error) => ({ error: err.message })),
-  ]);
-  const cat = 'error' in catalog ? null : catalog;
+  // Never wait on the library read here; the page polls until it is in.
+  const { catalog: cat, loading, error } = programmer.peekCatalog();
+  const channels = await channelList(programmer);
   return {
     enabled: programmer.cfg.programmer.enabled,
     ai: programmer.usesAi ? programmer.llm.label : null,
     timezone: programmer.cfg.station.timezone,
-    catalogError: 'error' in catalog ? catalog.error : null,
+    catalogLoading: loading,
+    catalogLoadedAt: cat?.loadedAt ?? null,
+    catalogError: cat ? null : error,
     films: cat?.films.length ?? 0,
     movies: cat?.films.filter((f) => f.kind === 'movie').length ?? 0,
     shows: cat?.films.filter((f) => f.kind === 'show').length ?? 0,
