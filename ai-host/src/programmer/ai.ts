@@ -85,5 +85,5 @@ export function parseReply(
 
 export async function aiPick(llm: Llm, channelName: string, mood: string, pool: Film[], targetCount: number, opts: PoolOpts = {}) {
   const { system, prompt } = buildPrompt(channelName, mood, pool, targetCount, opts);
-  return parseReply(await llm.write(system, prompt, { timeoutMs: opts.timeoutMs }), pool, opts.maxCopies);
+  return parseReply(await llm.write(system, prompt, { timeoutMs: opts.timeoutMs, purpose: 'programmer' }), pool, opts.maxCopies);
 }
