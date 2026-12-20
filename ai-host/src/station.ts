@@ -46,6 +46,10 @@ export class Station {
     return { 'station-id': c.keepStationIds, commercial: c.keepCommercials, promo: c.keepPromos };
   }
 
+  isRunning(): boolean {
+    return this.running !== null;
+  }
+
   /** Runs a pass, or joins the one already running. */
   pass(now = Date.now()): Promise<PassResult> {
     if (!this.running) {
@@ -175,11 +179,24 @@ export class Station {
   }
 
   async syncTunarr(): Promise<Record<ClipKind, number>> {
+    console.log(`[tunarr] syncing clips with ${this.cfg.tunarr.url}`);
     const source = await this.tunarr.ensureSource();
+    console.log('[tunarr] scanning the clips folder (can take a minute while other libraries scan)');
     await this.tunarr.scanAndWait(source.id);
     const base = this.cfg.tunarr.clipsPath.replace(/\/+$/, '');
     const present = new Set(this.store.all().map((r) => `${base}/${r.file}`));
     const counts = await this.tunarr.syncFillerLists(source, present);
+    const found = Object.values(counts).reduce((a, b) => a + b, 0);
+    if (present.size > 0 && found === 0) {
+      // Tunarr answered but sees none of our files: almost always the clips
+      // folder is not mounted into Tunarr at TUNARR_CLIPS_PATH, or the scan
+      // has not finished. Fail so the next pass tries again.
+      throw new Error(
+        `Tunarr's "AI Host Clips" source holds none of our ${present.size} clips. ` +
+          `Check that Tunarr mounts the same host folder at ${base} (try: docker exec <tunarr> ls ${base}), ` +
+          'or wait for its library scan to finish.',
+      );
+    }
     console.log(`[tunarr] filler lists synced: ${JSON.stringify(counts)}`);
     return counts;
   }
