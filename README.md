@@ -173,6 +173,12 @@ Both the clip writer and the programmer can use a model running on your own hard
 
 No API key is needed for local servers. Picking a lineup is a much longer prompt than a station ID: a 7–8B model works for clips, while a 14B-class model gives noticeably better lineups. On CPU-only hardware raise `PROGRAMMER_LLM_TIMEOUT_MS` (default 5 minutes) and lower `PROGRAMMER_MAX_POOL` (default 120 films) if the model's context is short. If the model times out or answers badly, the built-in programmer takes over for that build.
 
+### Token limits
+
+If you pay per token or have a monthly allowance, open **System** in the web page (port 8090) and set **Tokens per day**, **Tokens per month** and **Longest reply** under *AI token limits*. The page shows what has been used today and this month, split into clip scripts, lineup picks and feature intros. When a limit is reached the AI is skipped until the day or month resets in the station's time zone: clips use the built-in scripts and the programmer its built-in rules, so the station keeps running. 0 means no limit. `LLM_DAILY_TOKEN_LIMIT`, `LLM_MONTHLY_TOKEN_LIMIT` and `LLM_MAX_OUTPUT_TOKENS` set starting values; once you save on the page, the page wins (**Use container settings** goes back).
+
+For a sense of scale, a clip script is roughly 400 to 900 tokens and a lineup pick with 120 films is roughly 6,000 to 12,000. Lowering `PROGRAMMER_MAX_POOL`, `MAX_NEW_CLIPS_PER_PASS` or `PROGRAMMER_INTROS_PER_BUILD` also cuts usage.
+
 ## Settings
 
 All settings are environment variables in `.env`; [.env.example](.env.example) documents each one. The main ones:
@@ -182,6 +188,7 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `STATION_NAME`, `STATION_TAGLINE` | Jaeger Picture Show | Shown and spoken in every clip |
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
+| `LLM_DAILY_TOKEN_LIMIT` / `LLM_MONTHLY_TOKEN_LIMIT` / `LLM_MAX_OUTPUT_TOKENS` | 0 / 0 / 0 | Token limits (0 = none); also set on the System page, which wins. See [Token limits](#token-limits) |
 | `TTS_ENGINE` | `piper` (`kokoro` in the `:aio` image) | `kokoro` (built into the all-in-one image), `piper` (offline), `subwave` (a Sub/Wave station's voices, see below), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
 | `TTS_VOICES` | built-in Kokoro picks | Voice per clip type, e.g. `station-id=am_michael,promo=am_fenrir@0.95` |
 | `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
