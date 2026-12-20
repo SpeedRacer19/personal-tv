@@ -86,14 +86,25 @@ async function api(method, path, body) {
   return j;
 }
 
-async function load() {
+async function load(onlyLibrary = false) {
+  let d;
   try {
-    data = await api('GET', '/api/programmer');
+    d = await api('GET', '/api/programmer');
   } catch (e) {
     $('#meta').textContent = 'Could not reach Tunarr: ' + e.message;
     return;
   }
-  $('#meta').textContent = `${data.movies} movies and ${data.shows} TV shows in Tunarr · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
+  // While the library is being read, keep polling, but only refresh the
+  // library facts so nothing the user is typing gets redrawn.
+  const firstLibrary = onlyLibrary && data && !data.catalogLoadedAt && d.catalogLoadedAt;
+  if (onlyLibrary && data) { data = { ...data, ...d, channels: data.channels }; } else { data = d; }
+  // The first time the library arrives, redraw the cards (for the library
+  // list) unless the user is editing one.
+  if (firstLibrary && !$('#channels').contains(document.activeElement)) onlyLibrary = false;
+  const lib = data.films || !data.catalogLoading
+    ? `${data.movies} movies and ${data.shows} TV shows in Tunarr`
+    : 'Reading the library from Tunarr (this can take a minute on big libraries)';
+  $('#meta').textContent = `${lib}${data.films && data.catalogLoading ? ' (refreshing)' : ''} · ${data.ai ? 'AI: ' + data.ai : 'Built-in programmer (no AI key set)'} · times in ${data.timezone}`;
   const banners = $('#banners');
   banners.replaceChildren();
   if (!data.enabled) banners.append(el('div', { class: 'banner', text: 'Scheduled rebuilds are off (PROGRAMMER_ENABLED=false). Preview and Rebuild still work.' }));
@@ -101,7 +112,8 @@ async function load() {
   if (data.skippedNoDuration) banners.append(el('div', { class: 'banner', text: `${data.skippedNoDuration} movies have no length in Tunarr and are skipped. In Plex, run Analyze on them, then rescan the library in Tunarr.` }));
   $('#genres').replaceChildren(...data.genres.map((g) => el('option', { value: g.name })));
   $('#tags').replaceChildren(...data.tags.map((g) => el('option', { value: g.name })));
-  $('#channels').replaceChildren(...data.channels.map(channelCard));
+  if (!onlyLibrary) $('#channels').replaceChildren(...data.channels.map(channelCard));
+  if (data.catalogLoading) setTimeout(() => load(true), 5000);
 }
 
 function field(labelText, input, hint) {
