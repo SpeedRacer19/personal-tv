@@ -44,7 +44,20 @@ function buildModel(cfg: Config['llm']): LanguageModel | null {
   }
 }
 
+/** Why this config can't work as given, or null when it looks usable. */
+export function llmConfigProblem(cfg: Config['llm']): string | null {
+  if (cfg.provider === 'anthropic' && !cfg.apiKey) return 'LLM_PROVIDER=anthropic needs LLM_API_KEY';
+  // A custom base URL may be a local server that takes no key.
+  if (cfg.provider === 'openai' && !cfg.apiKey && !cfg.baseUrl) return 'LLM_PROVIDER=openai needs LLM_API_KEY (or LLM_BASE_URL for a local server)';
+  return null;
+}
+
 export function createLlm(cfg: Config['llm']): Llm {
+  const problem = llmConfigProblem(cfg);
+  if (problem) {
+    console.warn(`[llm] ${problem}; using built-in templates instead`);
+    return { label: `templates only (${problem})`, write: async () => null };
+  }
   const model = buildModel(cfg);
   if (!model) {
     return { label: 'templates only', write: async () => null };
