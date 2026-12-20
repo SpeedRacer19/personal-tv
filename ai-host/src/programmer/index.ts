@@ -4,6 +4,8 @@
 // boundaries (padMinutes); the gaps are flex time that Tunarr fills from the
 // channel's filler lists, which is where the AI host's IDs and ads air.
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { Config } from '../config.js';
 import type { Llm } from '../llm.js';
 import type { ManualLineupItem, TunarrChannel, TunarrClient } from '../tunarr.js';
@@ -37,6 +39,9 @@ export type BuildResult = {
 export class Programmer {
   readonly plans: PlanStore;
   private catalog: Catalog | null = null;
+  private catalogLoad: Promise<Catalog> | null = null;
+  private catalogError: string | null = null;
+  private catalogFileTried = false;
   private busy = new Map<string, Promise<BuildResult>>();
   lastTick: { at: number; ran: string[]; errors: string[] } | null = null;
   /** How often to poll Tunarr's scan status after rendering intros. */
@@ -57,11 +62,76 @@ export class Programmer {
     return this.cfg.llm.provider !== 'none' && this.cfg.programmer.useLlm;
   }
 
+  /**
+   * The library as last read from Tunarr. Reading a big library takes a while
+   * (and longer while Tunarr is scanning), so nothing waits on a refresh: a
+   * stale copy is returned at once and refreshed in the background. Only the
+   * very first read, with nothing cached in memory or on disk, is waited for.
+   */
   async getCatalog(force = false): Promise<Catalog> {
-    if (force || !this.catalog || Date.now() - this.catalog.loadedAt > CATALOG_TTL_MS) {
-      this.catalog = await loadCatalog(this.tunarr);
-    }
+    if (force) return this.refreshCatalog();
+    if (!this.catalog) await this.loadCatalogFile();
+    if (!this.catalog) return this.refreshCatalog();
+    if (Date.now() - this.catalog.loadedAt > CATALOG_TTL_MS) void this.refreshCatalog().catch(() => {});
     return this.catalog;
+  }
+
+  /** What the page can show right now, without waiting on Tunarr. */
+  peekCatalog(): { catalog: Catalog | null; loading: boolean; error: string | null } {
+    if (!this.catalog || Date.now() - this.catalog.loadedAt > CATALOG_TTL_MS) {
+      void this.getCatalog().catch(() => {});
+    }
+    // With nothing in yet, a read is under way (from disk or Tunarr) unless the last one failed.
+    const loading = this.catalogLoad !== null || (!this.catalog && !this.catalogError);
+    return { catalog: this.catalog, loading, error: this.catalogError };
+  }
+
+  /** Reads the library from Tunarr; concurrent callers share one read. */
+  refreshCatalog(): Promise<Catalog> {
+    if (!this.catalogLoad) {
+      const started = Date.now();
+      this.catalogLoad = loadCatalog(this.tunarr)
+        .then((c) => {
+          this.catalog = c;
+          this.catalogError = null;
+          console.log(`[programmer] library read: ${c.films.length} titles in ${Math.round((Date.now() - started) / 1000)}s`);
+          void this.saveCatalogFile(c);
+          return c;
+        })
+        .catch((err: Error) => {
+          this.catalogError = err.message;
+          throw err;
+        })
+        .finally(() => {
+          this.catalogLoad = null;
+        });
+    }
+    return this.catalogLoad;
+  }
+
+  private get catalogFile(): string {
+    return path.join(path.dirname(this.cfg.programmer.file), 'programmer-library.json');
+  }
+
+  private async loadCatalogFile(): Promise<void> {
+    if (this.catalogFileTried) return;
+    this.catalogFileTried = true;
+    try {
+      const c = JSON.parse(await fs.readFile(this.catalogFile, 'utf8')) as Catalog;
+      if (!this.catalog && Array.isArray(c?.films)) this.catalog = c;
+    } catch {
+      // No saved copy yet.
+    }
+  }
+
+  private async saveCatalogFile(c: Catalog): Promise<void> {
+    try {
+      const tmp = `${this.catalogFile}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(c));
+      await fs.rename(tmp, this.catalogFile);
+    } catch (err) {
+      console.warn(`[programmer] could not save the library copy: ${(err as Error).message}`);
+    }
   }
 
   /** Builds a lineup for one channel; writes it to Tunarr when `write`. */
