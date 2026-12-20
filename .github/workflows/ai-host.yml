@@ -34,9 +34,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  # Two images from one Dockerfile:
+  #   lite (:latest, :lite) - Piper built in; Kokoro etc. through Sub/Wave or an OpenAI-compatible server.
+  #   aio  (:aio)           - also bundles Kokoro and speaks with it by default (~300 MB larger).
   image:
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: lite
+            suffix: ''
+            install_kokoro: 'false'
+            tts_engine: piper
+          - variant: aio
+            suffix: '-aio'
+            install_kokoro: 'true'
+            tts_engine: kokoro
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -53,8 +68,14 @@ jobs:
         id: meta
         with:
           images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+            suffix=${{ matrix.suffix }},onlatest=true
+          # lite: latest, lite, 1.2.3, sha-abc1234
+          # aio:  aio, 1.2.3-aio, sha-abc1234-aio
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,suffix=,enable=${{ matrix.variant == 'lite' && github.ref_name == github.event.repository.default_branch }}
+            type=raw,value=${{ matrix.variant }},suffix=,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=sha,format=short
       # Pull requests build (amd64 only) to prove the Dockerfile works; main and tags publish.
@@ -65,8 +86,11 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: |
+            INSTALL_KOKORO=${{ matrix.install_kokoro }}
+            DEFAULT_TTS_ENGINE=${{ matrix.tts_engine }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
           # No attestations: they turn the image into an OCI index with extra
           # "unknown/unknown" entries, and Unraid's update check then shows
           # "version not available".
@@ -82,9 +106,16 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ai-host:smoke
-          cache-from: type=gha
+          build-args: |
+            INSTALL_KOKORO=${{ matrix.install_kokoro }}
+            DEFAULT_TTS_ENGINE=${{ matrix.tts_engine }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
           provenance: false
           sbom: false
       - name: Render sample clips inside the image
         if: github.event_name == 'pull_request'
         run: docker run --rm --entrypoint npx ai-host:smoke tsx src/smoke.ts
+      # The aio image must speak with its own Kokoro, with no Piper fallback.
+      - name: Speak with the bundled Kokoro
+        if: github.event_name == 'pull_request' && matrix.variant == 'aio'
+        run: docker run --rm --entrypoint npx ai-host:smoke tsx src/voice-check.ts promo
