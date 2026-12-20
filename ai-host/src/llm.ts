@@ -124,6 +124,31 @@ export function createLlm(cfg: LlmSettings, budget?: TokenBudget): Llm {
   };
 }
 
+/**
+ * One short call with these settings, for the setup wizard's Test button.
+ * Unlike write() it throws the provider's own error and skips the token
+ * budget (a handful of tokens, only when someone presses Test).
+ */
+export async function testLlm(cfg: LlmSettings, prompt: string): Promise<{ label: string; reply: string; ms: number }> {
+  const problem = llmConfigProblem(cfg);
+  if (problem) throw new Error(problem);
+  const model = buildModel(cfg);
+  if (!model) throw new Error('No AI writer chosen');
+  const started = Date.now();
+  const { text } = await generateText({
+    model,
+    system: 'You write one short line of TV announcer copy. No quotes, no preamble.',
+    prompt,
+    abortSignal: AbortSignal.timeout(Math.max(cfg.timeoutMs, 30_000)),
+  });
+  return { label: `${cfg.provider}:${cfg.model || DEFAULT_MODELS[cfg.provider]}`, reply: stripThinking(text), ms: Date.now() - started };
+}
+
+/** The model used when none is set, per provider. */
+export function defaultModel(provider: string): string {
+  return DEFAULT_MODELS[provider] ?? '';
+}
+
 /** A clear next step when a provider says the model is retired or unknown. */
 export function retiredModelHint(message: string, setting: string, fallback?: string): string | null {
   if (!/deprecat|retired|shut ?down|no longer (available|supported)|model_not_found|does not exist|unknown model/i.test(message)) return null;

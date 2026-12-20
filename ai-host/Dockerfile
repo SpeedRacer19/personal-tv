@@ -88,4 +88,5 @@ EXPOSE 8090
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8090)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["npx", "tsx", "src/index.ts"]
+# supervisor.mjs restarts the service in place after the setup wizard saves.
+CMD ["node", "src/supervisor.mjs"]

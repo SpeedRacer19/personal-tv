@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Personal TV: an AI-run TV station for your own movies and shows. Tunarr plays your Plex or Jellyfin library as live channels; the Personal TV AI host programs each channel by mood and fills the breaks with station IDs, promos and short, silly fake commercials. Support and questions: GitHub issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/SpeedRacer19/personal-tv/main/unraid/icon.png</Icon>
+  <WebPage>https://github.com/SpeedRacer19/personal-tv</WebPage>
+</CommunityApplications>

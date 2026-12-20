@@ -178,7 +178,7 @@ export class HealthChecker {
     } catch (err) {
       const why = explainFetchError(err);
       const status = err instanceof HttpError ? err.status : 0;
-      let fix = `Set TUNARR_URL to the address the AI host container can reach. On the same Docker network that is http://<Tunarr container name>:8000 (the port inside the container, not the host port); otherwise http://<server IP>:<host port>.`;
+      let fix = `On the Setup page's Tunarr step (or TUNARR_URL), set the address the AI host container can reach. On the same Docker network that is http://<Tunarr container name>:8000 (the port inside the container, not the host port); otherwise http://<server IP>:<host port>.`;
       if (status === 401 || status === 403) fix = 'Tunarr wants a login: set TUNARR_USER and TUNARR_PASSWORD.';
       else if (status === 404) fix = 'Something answered at TUNARR_URL but it is not Tunarr\'s API. Check the address and port.';
       return [
@@ -435,7 +435,7 @@ export class HealthChecker {
         title: 'Plex server',
         status: 'warn',
         detail: `Could not reach Plex at ${plex.url} (from ${plex.from}): ${explainFetchError(err)}. Live TV checks skipped.`,
-        fix: 'Set PLEX_URL to an address the AI host can reach, e.g. http://<server IP>:32400 (a public plex.example.com name may not resolve inside Docker).',
+        fix: 'On the Setup page\'s Watching step (or PLEX_URL), set a Plex address the AI host can reach, e.g. http://<server IP>:32400 (a public plex.example.com name may not resolve inside Docker).',
       }];
     }
     type Device = { uri?: string; uuid?: string; make?: string; model?: string; status?: string; state?: string; title?: string };
@@ -563,14 +563,14 @@ export class HealthChecker {
       }
       case 'subwave': {
         if (!t.subwaveUser || !t.subwavePassword) {
-          return [{ ...base, status: 'bad', detail: 'SUBWAVE_USER and SUBWAVE_PASSWORD are not set, so clips use Piper instead.', fix: 'Set them to the Sub/Wave admin login.' }];
+          return [{ ...base, status: 'bad', detail: 'SUBWAVE_USER and SUBWAVE_PASSWORD are not set, so clips use Piper instead.', fix: 'Enter the Sub/Wave admin login on the Setup page\'s Voice step (or SUBWAVE_USER and SUBWAVE_PASSWORD).' }];
         }
         try {
           const res = await this.fetchImpl(t.subwaveUrl, { signal: AbortSignal.timeout(TIMEOUT_MS) });
           await res.body?.cancel();
           return [{ ...base, status: 'ok', detail: `Sub/Wave answers at ${t.subwaveUrl} (engine ${t.subwaveEngine}).` }];
         } catch (err) {
-          return [{ ...base, status: 'bad', detail: `Sub/Wave at ${t.subwaveUrl} doesn't answer (${explainFetchError(err)}), so clips use Piper.`, fix: 'Set SUBWAVE_URL to the Sub/Wave container address, e.g. http://subwave on the same Docker network, or http://<server IP>:<port>.' }];
+          return [{ ...base, status: 'bad', detail: `Sub/Wave at ${t.subwaveUrl} doesn't answer (${explainFetchError(err)}), so clips use Piper.`, fix: 'On the Setup page\'s Voice step (or SUBWAVE_URL), set the Sub/Wave container address, e.g. http://subwave on the same Docker network, or http://<server IP>:<port>.' }];
         }
       }
       case 'openai': {
