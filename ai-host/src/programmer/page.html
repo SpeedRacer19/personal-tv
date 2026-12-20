@@ -127,6 +127,7 @@ function channelCard(ch) {
     lineupHours: el('input', { type: 'number', min: 2, value: p.lineupHours ?? '', placeholder: `${ch.defaultHours} (default)` }),
     padMinutes: select(data.choices.padMinutes, p.padMinutes, { 0: 'No breaks (back to back)', 5: ':05 marks', 10: ':10 marks', 15: 'Quarter hours', 30: 'Half hours', 60: 'On the hour' }),
     intros: el('input', { type: 'checkbox', checked: p.intros }),
+    moodRules: el('input', { type: 'checkbox', checked: p.moodRules }),
     maxRating: select(['', ...data.choices.ratings], p.maxRating, { '': 'No limit' }),
     allowUnrated: el('input', { type: 'checkbox', checked: p.allowUnrated }),
     includeGenres: el('input', { value: p.includeGenres.join(', '), list: 'genres', placeholder: 'any' }),
@@ -154,6 +155,7 @@ function channelCard(ch) {
     lineupHours: numOrNull(f.lineupHours.value),
     padMinutes: Number(f.padMinutes.value),
     intros: f.intros.checked,
+    moodRules: f.moodRules.checked,
     maxRating: f.maxRating.value,
     allowUnrated: f.allowUnrated.checked,
     includeGenres: list(f.includeGenres.value),
@@ -230,7 +232,9 @@ function channelCard(ch) {
       el('div', { class: 'grid' },
         el('div', { style: 'grid-column:1/-1' }, el('label', { text: 'Mood' }), f.mood,
           el('div', { class: 'hint', text: 'Plain words. Genres, eras ("80s", "classic"), seasons ("christmas") and "no …" phrases are understood without AI; with an AI key set, the AI reads it like a programmer would.' })),
-        el('label', { class: 'check' }, f.enabled, 'Programmer manages this channel')),
+        el('label', { class: 'check' }, f.enabled, 'Programmer manages this channel'),
+        el('div', {}, el('label', { class: 'check' }, f.moodRules, 'Decades and genres in the mood are rules'),
+          el('div', { class: 'hint', text: '"80s comedy" then only airs 1980–1989 comedies. Words like "cozy" or "classic" just steer the picks.' }))),
       el('h3', { text: 'Schedule' }),
       el('div', { class: 'grid' },
         field('Airs', f.content),
@@ -264,15 +268,26 @@ function channelCard(ch) {
 }
 
 function lineupView(r) {
-  const rows = r.items.map((it) => el('tr', { style: it.kind === 'intro' ? 'color:var(--dim);font-style:italic' : '' },
+  const rows = [];
+  let divided = false;
+  for (const it of r.items) {
+    if (!divided && r.nextRebuildAt && it.start >= r.nextRebuildAt) {
+      divided = true;
+      rows.push(el('tr', {}, el('td', { colSpan: 5, class: 'why', style: 'text-align:center;border-bottom:1px dashed var(--line)',
+        text: `Next rebuild ${fmtTime(r.nextRebuildAt)} replaces everything below. It's a spare in case that rebuild fails.` })));
+    }
+    rows.push(row(it, divided));
+  }
+  function row(it, spare) { return el('tr', { style: (it.kind === 'intro' ? 'color:var(--dim);font-style:italic;' : '') + (spare ? 'opacity:.55' : '') },
     el('td', { class: 't', text: fmtTime(it.start) }),
     el('td', { text: `${it.title}${it.year ? ' (' + it.year + ')' : ''}` }),
     el('td', { text: it.kind === 'intro' ? '' : it.rating || 'NR' }),
     el('td', { text: it.kind === 'intro' ? `${Math.round(it.minutes * 60)}s` : `${it.minutes}m` }),
-    el('td', { class: 'why', text: it.why || '' })));
+    el('td', { class: 'why', text: it.why || '' })); }
   const excluded = Object.entries(r.excluded).map(([k, v]) => `${v} by ${k}`).join(', ');
   return el('div', {},
     el('div', { class: 'notes', text: `${r.method}${r.theme ? ' · “' + r.theme + '”' : ''} · ${r.items.length} programmes over ${r.hours}h${excluded ? ' · left out: ' + excluded : ''}` }),
+    r.moodRules && r.moodRules.length ? el('div', { class: 'notes', style: 'color:var(--accent)', text: `From the mood, used as rules: ${r.moodRules.join(' · ')}` }) : null,
     ...r.notes.map((n) => el('div', { class: 'notes', text: n })),
     el('table', {}, el('thead', {}, el('tr', {}, ...['Starts', 'Title', 'Rating', 'Length', 'Why'].map((h) => el('th', { text: h })))), el('tbody', {}, ...rows)));
 }
