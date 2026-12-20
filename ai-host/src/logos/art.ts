@@ -118,7 +118,7 @@ export const THEMES: (Theme & { keywords: RegExp })[] = [
   { id: 'romance', label: 'Romance', from: '#ff4f8b', to: '#6d0f3a', dark: '#7a1240', glyph: 'heart', keywords: /romance|romantic|love|date night|rom-?com|valentine/ },
   { id: 'children', label: 'Kids', from: '#29b6f6', to: '#5e35b1', dark: '#2b1f78', glyph: 'rainbow', keywords: /child|kid|family|cartoon|animat|toon|junior|pixar|disney/ },
   { id: 'comedy', label: 'Comedy', from: '#ffca28', to: '#ef6c00', dark: '#8a3b00', glyph: 'smile', keywords: /comed|funny|laugh|sitcom|humou?r/ },
-  { id: 'scifi', label: 'Sci-fi', from: '#3949ab', to: '#05051a', dark: '#141a4f', glyph: 'planet', keywords: /sci-?fi|science|space|star|galax|alien|future|cyber|robot|jaeger|kaiju/ },
+  { id: 'scifi', label: 'Sci-fi', from: '#3949ab', to: '#05051a', dark: '#141a4f', glyph: 'planet', keywords: /sci-?fi|science|space|star|galax|alien|future|cyber|robot|kaiju/ },
   { id: 'dino', label: 'Dinosaurs', from: '#7cb342', to: '#1b3d0a', dark: '#24400f', glyph: 'dino', keywords: /dino|jurassic|prehistor/ },
   { id: 'western', label: 'Western', from: '#c58b4b', to: '#4a2a10', dark: '#4a2a10', glyph: 'hat', keywords: /western|cowboy|frontier|wild west/ },
   { id: 'fantasy', label: 'Fantasy', from: '#8e24aa', to: '#1a0b3b', dark: '#2b0f4f', glyph: 'sword', keywords: /fantasy|magic|wizard|dragon|knight|epic|myth|martial|kung ?fu|samurai/ },

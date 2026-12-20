@@ -76,7 +76,7 @@ export function templateTrivia(f: Film): string[] {
   return lines.filter(Boolean).slice(0, 3);
 }
 
-/** "Happy Veterans Day from Jaeger Picture Show!" on the day itself, else nothing. */
+/** "Happy Veterans Day from Personal TV!" on the day itself, else nothing. */
 export function holidayGreeting(s: IntroSubject, stationName: string): string {
   const h = s.holiday;
   if (!h?.onTheDay) return '';
