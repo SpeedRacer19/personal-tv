@@ -29,8 +29,8 @@ export function loadConfig() {
   const clipsDir = path.resolve(str('CLIPS_DIR', '/clips'));
   return {
     station: {
-      name: str('STATION_NAME', 'Channel Me'),
-      tagline: str('STATION_TAGLINE', 'Your shows, your station.'),
+      name: str('STATION_NAME', 'Jaeger Picture Show'),
+      tagline: str('STATION_TAGLINE', 'Step into the drift. Stay for the feature.'),
       timezone: str('TZ', 'UTC'),
       locale: str('STATION_LOCALE', 'en-US'),
       // Shown under the station name on every card.
@@ -73,6 +73,12 @@ export function loadConfig() {
       height: num('VIDEO_HEIGHT', 1080),
       fontFile: str('FONT_FILE', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),
       fontFileRegular: str('FONT_FILE_REGULAR', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'),
+      fontFileSerif: str('FONT_FILE_SERIF', '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'),
+      // Optional folder of royalty-free music for clip beds. Empty or missing
+      // means a generated groove is used instead.
+      musicDir: str('MUSIC_DIR', '/music'),
+      // Use posters and backdrops of upcoming titles from Tunarr in clips.
+      artwork: bool('CLIP_ARTWORK', true),
     },
     schedule: {
       // Minutes between generation passes. Each pass tops up whatever is short
