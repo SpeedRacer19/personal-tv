@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
-import { fillShell, handleUi, page } from '../src/ui/shell.js';
+import { asset, fillShell, handleUi, page } from '../src/ui/shell.js';
 import { systemHtml } from '../src/system.js';
 
 const brand = { name: 'Test <TV>', tagline: 'Fine & dandy' };
@@ -24,6 +24,13 @@ test('ui serves the stylesheet, logo and fonts, and 404s the rest', async () => 
     assert.equal((await fetch(`${base}/ui/../package.json`)).status, 418);
     assert.equal((await fetch(`${base}/ui/nope.css`)).status, 404);
     assert.equal((await fetch(`${base}/other`)).status, 418);
+
+    // Plain URLs are revalidated; hashed URLs are cached for good; ETags give 304s.
+    assert.equal(css.headers.get('cache-control'), 'no-cache');
+    const hashed = await fetch(base + asset('/ui/theme.css'));
+    assert.match(hashed.headers.get('cache-control')!, /immutable/);
+    const again = await fetch(`${base}/ui/theme.css`, { headers: { 'If-None-Match': hashed.headers.get('etag')! } });
+    assert.equal(again.status, 304);
   } finally {
     server.close();
   }
@@ -36,6 +43,8 @@ test('programmer page has every shell marker filled and the brand escaped', () =
   assert.match(html, /Test &lt;TV&gt;/);
   assert.match(html, /Fine &amp; dandy/);
   assert.match(html, /href="\/" class="active"/);
+  assert.ok(html.includes(`href="${asset('/ui/theme.css')}"`), 'stylesheet URL carries its content hash');
+  assert.match(asset('/ui/theme.css'), /\?v=[0-9a-f]{12}$/);
 });
 
 test('server-rendered pages mark the active nav item', () => {

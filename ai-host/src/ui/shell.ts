@@ -5,6 +5,7 @@
 //   GET /ui/logo.svg    station logo
 //   GET /ui/fonts/*     Inter and Oxanium (SIL Open Font License)
 
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -58,8 +59,8 @@ export function head(title: string, brand: Brand): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#11161b">
 <title>${escapeHtml(title)} · ${escapeHtml(brand.name)}</title>
-<link rel="icon" href="/ui/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/ui/theme.css">
+<link rel="icon" href="${asset('/ui/logo.svg')}" type="image/svg+xml">
+<link rel="stylesheet" href="${asset('/ui/theme.css')}">
 <script>try { const a = localStorage.getItem('accent'); if (a && a !== 'blue') document.documentElement.dataset.accent = a; } catch {}</script>`;
 }
 
@@ -68,7 +69,7 @@ export function sidebar(active: NavKey, brand: Brand): string {
     (n) => `<a href="${n.href}"${n.key === active ? ' class="active" aria-current="page"' : ''}>${icon(n.icon)}<span>${n.label}</span></a>`,
   ).join('');
   return `<aside class="sidebar" id="sidebar">
-  <a class="brand" href="/"><img class="logo" src="/ui/logo.svg" alt=""><span class="wordmark">${escapeHtml(brand.name)}</span></a>
+  <a class="brand" href="/"><img class="logo" src="${asset('/ui/logo.svg')}" alt=""><span class="wordmark">${escapeHtml(brand.name)}</span></a>
   <nav class="nav" aria-label="Main">${links}<div class="sep"></div><a href="/status">${icon('code')}<span>Status JSON</span></a></nav>
   <div class="side-foot">${brand.tagline ? `<div class="tag">${escapeHtml(brand.tagline)}</div>` : ''}
     <div class="accent-switch" role="group" aria-label="Accent colour"><button data-a="blue" title="Blue accent" aria-label="Blue accent"></button><button data-a="amber" title="Plex amber accent" aria-label="Plex amber accent"></button></div></div>
@@ -127,17 +128,30 @@ export function fillShell(html: string, title: string, active: NavKey, brand: Br
 }
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
-const FILES: Record<string, { type: string; body: Buffer }> = {
+const FILES: Record<string, { type: string; body: Buffer; etag?: string }> = {
   '/ui/theme.css': { type: 'text/css; charset=utf-8', body: readFileSync(here('./theme.css')) },
   '/ui/logo.svg': { type: 'image/svg+xml', body: readFileSync(here('./logo.svg')) },
   '/ui/fonts/inter.woff2': { type: 'font/woff2', body: readFileSync(here('./fonts/inter.woff2')) },
   '/ui/fonts/oxanium.woff2': { type: 'font/woff2', body: readFileSync(here('./fonts/oxanium.woff2')) },
 };
 
+for (const f of Object.values(FILES)) f.etag = createHash('sha1').update(f.body).digest('hex').slice(0, 12);
+
+/**
+ * A static file's URL with its content hash, e.g. /ui/theme.css?v=1a2b3c.
+ * A new release changes the URL, so browsers never pair new pages with a
+ * stylesheet cached from an older one.
+ */
+export function asset(p: string): string {
+  const f = FILES[p];
+  return f ? `${p}?v=${f.etag}` : p;
+}
+
 /** Serves /ui/* static files. Returns false for any other URL. */
 export function handleUi(req: http.IncomingMessage, res: http.ServerResponse): boolean {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-  const p = new URL(req.url ?? '/', 'http://x').pathname;
+  const url = new URL(req.url ?? '/', 'http://x');
+  const p = url.pathname;
   if (!p.startsWith('/ui/')) return false;
   const f = FILES[p];
   if (!f) {
@@ -145,7 +159,15 @@ export function handleUi(req: http.IncomingMessage, res: http.ServerResponse): b
     res.end('not found');
     return true;
   }
-  res.writeHead(200, { 'Content-Type': f.type, 'Content-Length': f.body.length, 'Cache-Control': 'public, max-age=3600' });
+  // Hashed URLs can be kept for good; anything else is checked every time.
+  const cache = url.searchParams.get('v') === f.etag ? 'public, max-age=31536000, immutable' : 'no-cache';
+  const etag = `"${f.etag}"`;
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cache });
+    res.end();
+    return true;
+  }
+  res.writeHead(200, { 'Content-Type': f.type, 'Content-Length': f.body.length, 'Cache-Control': cache, ETag: etag });
   res.end(req.method === 'HEAD' ? undefined : f.body);
   return true;
 }
