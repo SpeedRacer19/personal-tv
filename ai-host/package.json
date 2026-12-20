@@ -1,0 +1,29 @@
+{
+  "name": "personal-tv-ai-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI host for a Tunarr-based personal TV station: writes, voices and renders station IDs, promos and fake commercials as filler clips.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "once": "tsx src/index.ts --once",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.125",
+    "@ai-sdk/openai": "^4.0.141",
+    "ai": "^7.1.15",
+    "ai-sdk-ollama": "^4.7.1",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
