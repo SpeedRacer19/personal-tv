@@ -213,3 +213,14 @@ pre.raw { margin: 0; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consola
 /* ---------- programmer: holidays (PR 10) ---------- */
 h2.sec { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); margin: 32px 0 8px; }
 .holiday-now { color: var(--accent); font-size: 13px; margin-top: 8px; }
+
+/* ---------- system page: token limits ---------- */
+.tokens { margin-bottom: 16px; }
+.meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.meter-top { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; margin-bottom: 6px; }
+.meter-top .lbl { color: var(--dim); font-weight: 500; }
+.meter-top .val { color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bar { height: 8px; border-radius: 99px; background: #1e242b; overflow: hidden; }
+.bar > div { height: 100%; background: var(--accent); border-radius: 99px; transition: width .3s; }
+.bar.high > div { background: var(--warn); }
+.bar.full > div { background: var(--bad); }

@@ -4,6 +4,7 @@
 //   GET  /health    liveness
 //   GET  /status    settings summary, clip counts, last pass
 //   POST /generate  run a pass now
+//   GET  /llm-usage token usage and limits; POST to change the limits
 // `--once` runs a single pass and exits (handy for testing).
 // GET /clips is a preview gallery of the clips (see gallery.ts).
 // GET /system is a readable view of /status (see system.ts); /ui/* serves the
@@ -15,6 +16,7 @@ import { handleUi } from './ui/shell.js';
 import { systemHtml } from './system.js';
 import { loadConfig } from './config.js';
 import { createLlm } from './llm.js';
+import { TokenBudget } from './usage.js';
 import { createTts } from './tts.js';
 import { Station } from './station.js';
 import { Programmer } from './programmer/index.js';
@@ -22,7 +24,13 @@ import { programmerRoutes } from './programmer/web.js';
 import { IntroMaker } from './programmer/intros.js';
 
 const cfg = loadConfig();
-const llm = createLlm(cfg.llm);
+const budget = new TokenBudget(
+  cfg.llm.usageFile,
+  { dailyTokens: cfg.llm.dailyTokenLimit, monthlyTokens: cfg.llm.monthlyTokenLimit, maxOutputTokens: cfg.llm.maxOutputTokens },
+  cfg.station.timezone,
+);
+await budget.load();
+const llm = createLlm(cfg.llm, budget);
 const tts = createTts(cfg.tts);
 const station = new Station(cfg, llm, tts);
 const programmer = new Programmer(cfg, llm, station.tunarr, undefined, Math.random, new IntroMaker(cfg, llm, tts, station.tunarr));
@@ -51,6 +59,7 @@ function status() {
     station: cfg.station.name,
     host: cfg.host.name,
     llm: llm.label,
+    llmUsage: llm.budget ? llm.budget.summary() : null,
     tts: tts.label,
     tunarr: cfg.tunarr.sync ? cfg.tunarr.url : 'off',
     clips: counts,
@@ -87,6 +96,26 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/system') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(systemHtml(cfg.station));
+  }
+  if (req.url === '/llm-usage') {
+    if (req.method === 'GET') return send(200, { active: !!llm.budget, ...budget.summary() });
+    if (req.method === 'POST') {
+      let raw = '';
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 10_000) return send(413, { error: 'too large' });
+      }
+      let body: Record<string, unknown>;
+      try {
+        body = JSON.parse(raw || '{}');
+      } catch {
+        return send(400, { error: 'body must be JSON' });
+      }
+      if (body.reset) await budget.resetLimits();
+      else await budget.setLimits(body);
+      console.log(`[llm] token limits now ${JSON.stringify(budget.limits())}${budget.fromPage ? ' (System page)' : ' (env)'}`);
+      return send(200, { active: !!llm.budget, ...budget.summary() });
+    }
   }
   if (req.method === 'POST' && req.url === '/generate') {
     station.pass().then(
