@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { facets, RATING_CHOICES } from './catalog.js';
 import { PlanSchema, CONTENTS, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
 import { defaultHours, type Programmer } from './index.js';
+import { fillShell } from '../ui/shell.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
 
@@ -39,7 +40,7 @@ export function programmerRoutes(programmer: Programmer) {
     const p = url.pathname;
     if (req.method === 'GET' && (p === '/' || p === '/programmer')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(PAGE);
+      res.end(fillShell(PAGE, 'Programmer', 'programmer', programmer.cfg.station));
       return true;
     }
     if (!p.startsWith('/api/programmer')) return false;

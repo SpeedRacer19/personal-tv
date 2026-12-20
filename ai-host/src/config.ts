@@ -30,7 +30,7 @@ export function loadConfig() {
   return {
     station: {
       name: str('STATION_NAME', 'Jaeger Picture Show'),
-      tagline: str('STATION_TAGLINE', 'Step into the drift. Stay for the feature.'),
+      tagline: str('STATION_TAGLINE', 'Sealing the breach between you and a great movie.'),
       timezone: str('TZ', 'UTC'),
       locale: str('STATION_LOCALE', 'en-US'),
       // Shown under the station name on every card.
