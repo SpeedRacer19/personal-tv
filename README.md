@@ -57,7 +57,9 @@ In the Tunarr app template, choose **Add another Path, Port, Variable, Label or 
 - `TZ` set to your time zone. Keep the template's PUID/PGID (99/100 on Unraid): Tunarr only needs to read the clips.
 - Port 8000.
 
-**3. Run the AI host.** With the Docker Compose Manager plugin (or from the terminal), use this repo with a `.env` like:
+**3. Run the AI host from the Unraid template (easiest).** GitHub Actions publishes the image to `ghcr.io/speedracer19/personal-tv-ai-host` on every merge to `main`. Copy [unraid/personal-tv-ai-host.xml](unraid/personal-tv-ai-host.xml) to the flash drive as `config/plugins/dockerMan/templates-user/my-personal-tv-ai-host.xml` (over SMB: `\\<server>\flash\config\plugins\dockerMan\templates-user\`). Then Docker → **Add Container** → Template → **personal-tv-ai-host**, check the fields, and Apply. The defaults assume Tunarr is the container `Tunarr` on the same custom network (`http://Tunarr:8000`). The image is private while the repo is: either set the package to public under GitHub → Packages → personal-tv-ai-host → Package settings, or run `docker login ghcr.io -u <github-user>` on Unraid with a token that has `read:packages`.
+
+**Or run it with Compose.** With the Docker Compose Manager plugin (or from the terminal), use this repo with a `.env` like:
 
 ```env
 TZ=Asia/Bangkok
