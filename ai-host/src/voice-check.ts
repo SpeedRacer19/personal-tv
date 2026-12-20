@@ -6,10 +6,11 @@ import { loadConfig } from './config.js';
 import { KokoroVoice, SubwaveVoice, parseVoiceMap } from './tts.js';
 import { probeDuration } from './render.js';
 
-const cfg = loadConfig().tts;
+const all = loadConfig();
+const cfg = all.tts;
 const role = process.argv[2] ?? 'station-id';
 const out = `/tmp/voice-check-${role}.wav`;
-const text = 'You are watching Jaeger Picture Show. Step into the drift. Stay for the feature.';
+const text = `You are watching ${all.station.name}. ${all.station.tagline}`;
 const overrides = parseVoiceMap(cfg.voices);
 
 if (cfg.engine === 'kokoro') await new KokoroVoice(cfg, overrides).speak(text, out, role);

@@ -1,10 +1,59 @@
-// All settings come from environment variables, so the service is configured
-// entirely from docker-compose / .env. Defaults aim at a working station with
-// no AI keys at all: built-in Piper voice, template scripts, local Tunarr.
+// Settings come from environment variables (docker-compose / .env / the Unraid
+// template), overlaid by the values saved in the setup wizard (/setup), which
+// live in settings.json in the clips folder and win over the env. Defaults aim
+// at a working station with no AI keys at all: built-in Piper voice, template
+// scripts, local Tunarr.
 
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
+/**
+ * Settings the setup wizard may save, by their env var names. Anything else in
+ * settings.json is ignored, so the file can never reach paths or internals.
+ */
+export const PAGE_SETTINGS = [
+  'STATION_NAME', 'STATION_TAGLINE', 'TZ', 'HOST_NAME', 'HOST_PERSONA',
+  'TUNARR_URL', 'TUNARR_PUBLIC_URL', 'TUNARR_CLIPS_PATH', 'TUNARR_USER', 'TUNARR_PASSWORD',
+  'VIEWER', 'PLEX_URL', 'PLEX_TOKEN',
+  'TTS_ENGINE', 'SUBWAVE_URL', 'SUBWAVE_USER', 'SUBWAVE_PASSWORD', 'SUBWAVE_ENGINE',
+  'TTS_BASE_URL', 'TTS_API_KEY', 'TTS_MODEL', 'TTS_VOICE',
+  'LLM_PROVIDER', 'LLM_MODEL', 'LLM_BASE_URL', 'LLM_API_KEY',
+] as const;
+export type PageSetting = (typeof PAGE_SETTINGS)[number];
+
+/** Settings shown masked in the wizard and never sent back to the browser. */
+export const SECRET_SETTINGS: ReadonlySet<string> = new Set(['TUNARR_PASSWORD', 'PLEX_TOKEN', 'SUBWAVE_PASSWORD', 'TTS_API_KEY', 'LLM_API_KEY']);
+
+export type SettingsFile = { setupDone?: boolean; savedAt?: string; values: Partial<Record<PageSetting, string>> };
+
+export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  const clips = env.CLIPS_DIR?.trim() || '/clips';
+  return path.resolve(env.SETTINGS_FILE?.trim() || path.join(clips, 'settings.json'));
+}
+
+/** Reads settings.json; a missing or broken file means no page settings. */
+export function readSettingsFile(file = settingsPath()): SettingsFile {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[config] ignoring ${file}: ${(err as Error).message}`);
+    return { values: {} };
+  }
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const src = (obj.values && typeof obj.values === 'object' ? obj.values : {}) as Record<string, unknown>;
+  const values: SettingsFile['values'] = {};
+  for (const k of PAGE_SETTINGS) if (typeof src[k] === 'string') values[k] = src[k] as string;
+  return { setupDone: obj.setupDone === true, savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : undefined, values };
+}
+
+let overrides: Record<string, string> = {};
+// The container's own TZ, kept aside once a wizard time zone replaces it in process.env.
+const envTz = () => (process.env.PTV_ENV_TZ ?? process.env.TZ)?.trim();
+
 function str(name: string, fallback = ''): string {
+  const page = overrides[name];
+  if (page !== undefined && page.trim() !== '') return page.trim();
   const v = process.env[name];
   return v === undefined || v.trim() === '' ? fallback : v.trim();
 }
@@ -25,13 +74,24 @@ function bool(name: string, fallback: boolean): boolean {
 export type LlmProvider = 'none' | 'ollama' | 'openai' | 'anthropic';
 export type TtsEngine = 'piper' | 'kokoro' | 'subwave' | 'openai' | 'none';
 
-export function loadConfig() {
+/**
+ * `values`: use these page settings instead of settings.json (the wizard's
+ * Test buttons build a config from the form this way, without applying it).
+ */
+export function loadConfig(opts: { values?: Partial<Record<string, string>> } = {}) {
+  overrides = (opts.values ?? readSettingsFile().values) as Record<string, string>;
+  // Date formatting elsewhere follows the process time zone, so a time zone
+  // chosen in the wizard has to reach it too.
+  if (!opts.values && overrides.TZ?.trim()) {
+    process.env.PTV_ENV_TZ ??= process.env.TZ ?? '';
+    process.env.TZ = overrides.TZ.trim();
+  }
   const clipsDir = path.resolve(str('CLIPS_DIR', '/clips'));
   return {
     station: {
-      name: str('STATION_NAME', 'Jaeger Picture Show'),
-      tagline: str('STATION_TAGLINE', 'Sealing the breach between you and a great movie.'),
-      timezone: str('TZ', 'UTC'),
+      name: str('STATION_NAME', 'Personal TV'),
+      tagline: str('STATION_TAGLINE', 'Your movies. Your channels.'),
+      timezone: overrides.TZ?.trim() || envTz() || 'UTC',
       locale: str('STATION_LOCALE', 'en-US'),
       // Shown under the station name on every card.
       city: str('STATION_CITY', ''),
@@ -157,6 +217,8 @@ export function loadConfig() {
     http: {
       port: num('PORT', 8090),
     },
+    /** How the person watches: plex, jellyfin or web. Only shapes the setup tips. */
+    viewer: str('VIEWER', 'plex'),
   };
 }
 

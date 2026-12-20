@@ -9,6 +9,8 @@
 // GET /clips is a preview gallery of the clips (see gallery.ts).
 // GET /styles edits the clip styles: kinds of fake ads, looks, voices (see styles-web.ts).
 // GET /logos sets channel logos in Tunarr (see logos/web.ts).
+// GET /setup is the first-run setup wizard (see setup.ts); a fresh install
+// with nothing set up yet is sent there from /.
 // GET /system is a readable view of /status (see system.ts); /ui/* serves the
 // shared stylesheet, logo and fonts (see ui/shell.ts).
 
@@ -16,7 +18,8 @@ import http from 'node:http';
 import { handleGallery } from './gallery.js';
 import { handleUi } from './ui/shell.js';
 import { systemHtml } from './system.js';
-import { loadConfig } from './config.js';
+import { loadConfig, readSettingsFile } from './config.js';
+import { RESTART_EXIT_CODE, setupRoutes, supervised } from './setup.js';
 import { createLlm } from './llm.js';
 import { TokenBudget } from './usage.js';
 import { createTts } from './tts.js';
@@ -43,6 +46,19 @@ const programmerHttp = programmerRoutes(programmer);
 const stylesHttp = stylesRoutes(station, cfg.station);
 const logos = new LogoService(cfg.clips.dir, station.tunarr, programmer, cfg.tunarr.publicUrl, cfg.tunarr.url);
 const logosHttp = logoRoutes(logos, cfg.station);
+
+/** Restarts in place to apply saved setup (supervisor.mjs starts us again). */
+function restartForSettings(): boolean {
+  if (!supervised()) {
+    console.log('[setup] settings saved; restart the container to apply them');
+    return false;
+  }
+  console.log('[setup] settings saved; restarting to apply them');
+  // Let the HTTP reply go out first.
+  setTimeout(() => process.exit(RESTART_EXIT_CODE), 400).unref?.();
+  return true;
+}
+const setupHttp = setupRoutes({ brand: cfg.station, restart: restartForSettings });
 
 console.log(`[ai-host] ${cfg.station.name} · host ${cfg.host.name} · LLM ${llm.label} · TTS ${tts.label}`);
 console.log(`[ai-host] clips in ${cfg.clips.dir} · Tunarr ${cfg.tunarr.sync ? cfg.tunarr.url : 'sync off'}`);
@@ -89,6 +105,12 @@ function status() {
 
 const server = http.createServer(async (req, res) => {
   if (handleUi(req, res)) return;
+  if (await setupHttp(req, res)) return;
+  // A fresh install (setup never finished, no clips made yet) starts in the wizard.
+  if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html') && !readSettingsFile().setupDone && station.store.all().length === 0) {
+    res.writeHead(302, { Location: '/setup' });
+    return res.end();
+  }
   if (await programmerHttp(req, res)) return;
   if (await stylesHttp(req, res)) return;
   if (await logosHttp(req, res)) return;

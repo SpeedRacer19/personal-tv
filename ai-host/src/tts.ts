@@ -438,4 +438,28 @@ async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string, pi
   return outPath;
 }
 
+/**
+ * Speaks with exactly the configured engine, with no Piper fallback, so the
+ * setup wizard's "Play a sample" shows the real engine or its real error.
+ */
+export async function speakStrict(cfg: Config['tts'], text: string, outPath: string, role = 'station-id'): Promise<string> {
+  const overrides = parseVoiceMap(cfg.voices);
+  switch (cfg.engine) {
+    case 'piper':
+      return piperSpeak(cfg, text, outPath);
+    case 'kokoro':
+      return new KokoroVoice(cfg, overrides).speak(text, outPath, role);
+    case 'subwave':
+      if (!cfg.subwaveUser || !cfg.subwavePassword) throw new Error('Sub/Wave needs its admin user and password');
+      return new SubwaveVoice(cfg, overrides).speak(text, outPath, role);
+    case 'openai': {
+      if (!cfg.openaiApiKey && /api\.openai\.com/.test(cfg.openaiBaseUrl)) throw new Error('OpenAI voices need an API key');
+      const kokoro = /kokoro/i.test(cfg.openaiModel) || /:8880\b/.test(cfg.openaiBaseUrl);
+      return openaiSpeak(cfg, text, outPath, pickVoice(role, overrides, kokoro ? KOKORO_VOICES : {}, { voice: cfg.openaiVoice, speed: 1 }), role);
+    }
+    default:
+      throw new Error('Voice is off (silent clips)');
+  }
+}
+
 export { KokoroVoice, SubwaveVoice };
