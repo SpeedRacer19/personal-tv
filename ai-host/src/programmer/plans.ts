@@ -34,6 +34,15 @@ export const PlanSchema = z.object({
   padMinutes: z.number().int().refine((n) => (PAD_MINUTES as readonly number[]).includes(n)).default(30),
   /** Decades and genres named in the mood ("80s comedy") are rules, not just hints. */
   moodRules: z.boolean().default(true),
+  /**
+   * Holiday channel: plays whatever holiday is current from the holiday list,
+   * moving straight on to the next one when it ends.
+   */
+  holiday: z.boolean().default(false),
+  /** Holiday channel resting between holidays: holidays only in their lead-in windows, the mood above otherwise. */
+  holidayGaps: z.boolean().default(false),
+  /** A holiday with fewer matching titles than this is skipped (the next one plays instead). */
+  holidayMinTitles: z.number().int().min(1).max(50).default(3),
   /** The AI host introduces each feature in the break just before it. */
   intros: z.boolean().default(true),
   // ---- hard rules: a title failing any of these never airs ----
@@ -73,6 +82,8 @@ export type PlannedItem = {
 
 export type ChannelState = {
   lastRunAt?: number;
+  /** Holiday channels: the holiday id the last build played ('' = the mood). */
+  holiday?: string;
   lastError?: string;
   /** programId -> planned air time (epoch ms) of its latest booking. */
   history: Record<string, number>;
