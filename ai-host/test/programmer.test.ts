@@ -26,6 +26,7 @@ const MOVIES: M[] = [
   { title: 'Puppy Pals', year: 2010, rating: 'G', genres: ['Animation', 'Family'], min: 80 },
   { title: 'Fist Of Fury Road', year: 1988, rating: 'R', genres: ['Action'], min: 110 },
   { title: 'Space Docks', year: 1986, rating: 'PG-13', genres: ['Science Fiction', 'Adventure'], tags: ['Star Wars'], min: 124 },
+  { title: 'Mall Rats Return', year: 1984, rating: 'PG', genres: ['Comedy'], min: 97 },
   { title: 'Unrated Thing', year: 1975, rating: null, genres: ['Horror'], min: 90 },
   { title: 'No Length Yet', year: 2001, rating: 'PG', genres: ['Comedy'], min: 0 },
 ];
@@ -364,4 +365,54 @@ test('intro scripts fall back to metadata-only templates', async () => {
   const s2 = await llmMaker.script({ film: f, start: 0, channelName: 'Late Night', channelNumber: 5 });
   assert.match(s2.voiceover, /Ridley Scott/);
   assert.equal(s2.cards.length, 3);
+});
+
+test('"80\'s comedy films." makes 1980s and Comedy rules; nothing off-mood fills the gap', async () => {
+  const p = readMood("80's comedy films.");
+  assert.deepEqual(p.years, [[1980, 1989]]);
+  assert.deepEqual(p.namedGenres, ['comedy']);
+  const { programmer } = await setup();
+  const r = await programmer.build('ch-1', { write: false, plan: PlanSchema.parse({ mood: "80's comedy films.", lineupHours: 6, padMinutes: 30 }) });
+  assert.deepEqual(r.moodRules, ['1980\u20131989', 'Comedy']);
+  assert.deepEqual(r.items.map((i) => i.title), ['Mall Rats Return']);
+  assert.ok(r.notes.some((n) => n.includes('Nothing off-mood was added')));
+  assert.ok((r.excluded['mood era'] ?? 0) > 0);
+  // Switched off, the mood only steers.
+  const loose = await programmer.build('ch-1', { write: false, plan: PlanSchema.parse({ mood: "80's comedy films.", lineupHours: 6, moodRules: false }) });
+  assert.ok(loose.items.length > 1);
+  assert.deepEqual(loose.moodRules, []);
+  // A plan's own year range wins over the mood's decade.
+  const planYears = await programmer.build('ch-1', { write: false, plan: PlanSchema.parse({ mood: '80s comedy', yearFrom: 1995, yearTo: 2010, lineupHours: 6 }) });
+  assert.deepEqual(planYears.moodRules, ['Comedy']);
+  assert.ok(planYears.items.every((i) => i.year! >= 1995 && i.year! <= 2010));
+});
+
+test('decade spellings and genre words', () => {
+  assert.deepEqual(readMood("1980's horror").years, [[1980, 1989]]);
+  assert.deepEqual(readMood("'90s").years, [[1990, 1999]]);
+  assert.deepEqual(readMood('eighties action').years, [[1980, 1989]]);
+  assert.deepEqual(readMood('2010s').years, [[2010, 2019]]);
+  assert.deepEqual(readMood('no comedy, westerns').negatedGenres, ['comedy']);
+  assert.deepEqual(readMood('cozy Sunday').namedGenres, []);
+});
+
+test('intros cover every feature that airs before the next rebuild, and say why the rest have none', async () => {
+  const { programmer } = await setup();
+  const { IntroMaker } = await import('../src/programmer/intros.js');
+  (programmer as any).intros = new IntroMaker(programmer.cfg, programmer.llm, { label: 'none', speak: async () => null });
+  // Built 16:00 Bangkok; next rebuild 04:00, so intros cover features up to 07:00.
+  const now = Date.parse('2026-12-20T09:00:00Z');
+  const plan = PlanSchema.parse({ enabled: true, refresh: 'daily', refreshHour: 4, padMinutes: 30, lineupHours: 48, cooldownDays: 0 });
+  const r = await programmer.build('ch-1', { write: false, plan, now });
+  assert.equal(r.nextRebuildAt, Date.parse('2026-12-20T21:00:00Z'));
+  const note = r.notes.find((n) => n.startsWith('The host will introduce'));
+  assert.ok(note, r.notes.join(' / '));
+  // A channel not switched on has no scheduled rebuild, so every feature gets one.
+  const manual = await programmer.build('ch-1', { write: false, plan: { ...plan, enabled: false }, now });
+  assert.equal(manual.nextRebuildAt, null);
+  const m = manual.notes.join(' / ');
+  assert.match(m, /The host will introduce \d+ of \d+ features/);
+  assert.doesNotMatch(m, /after the next rebuild/);
+  // The scheduled channel explains which features are left without one.
+  assert.match(r.notes.join(' / '), /come after the next rebuild/);
 });

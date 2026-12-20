@@ -116,8 +116,11 @@ export function loadConfig() {
       checkEveryMinutes: num('PROGRAMMER_CHECK_MINUTES', 5),
       // Choosing a whole lineup is a long prompt; local models need time.
       llmTimeoutMs: num('PROGRAMMER_LLM_TIMEOUT_MS', 300_000),
-      // Most host intros rendered per build (earliest features first). 0 = none.
-      introsPerBuild: num('PROGRAMMER_INTROS_PER_BUILD', 12),
+      // Host intros per build. "auto" = every feature that airs before the next
+      // scheduled rebuild (all of them for manual channels); a number caps it; 0 = none.
+      introsPerBuild: ((v) => (v === 'auto' || !Number.isFinite(Number(v)) ? 'auto' : Math.max(0, Number(v))))(
+        str('PROGRAMMER_INTROS_PER_BUILD', 'auto').toLowerCase(),
+      ) as 'auto' | number,
     },
     http: {
       port: num('PORT', 8090),
