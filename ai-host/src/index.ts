@@ -38,6 +38,7 @@ function status() {
     tunarr: cfg.tunarr.sync ? cfg.tunarr.url : 'off',
     clips: counts,
     caps: station.caps(),
+    passRunning: station.isRunning(),
     lastPass: station.lastPass,
   };
 }
@@ -60,8 +61,22 @@ const server = http.createServer((req, res) => {
 });
 server.listen(cfg.http.port, () => console.log(`[ai-host] status API on :${cfg.http.port}`));
 
-const runPass = () =>
-  station.pass().catch((err) => console.error(`[station] pass crashed: ${(err as Error).stack}`));
+let retryTimer: NodeJS.Timeout | null = null;
+const runPass = async () => {
+  try {
+    const r = await station.pass();
+    // A failed Tunarr sync is retried in 5 minutes rather than at the next pass.
+    if (cfg.tunarr.sync && !r.tunarr.synced && !retryTimer) {
+      console.log('[tunarr] will retry the sync in 5 minutes');
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void runPass();
+      }, 5 * 60_000);
+    }
+  } catch (err) {
+    console.error(`[station] pass crashed: ${(err as Error).stack}`);
+  }
+};
 
 // Give Tunarr a moment to come up on a fresh `docker compose up`.
 setTimeout(runPass, 15_000);

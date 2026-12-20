@@ -21,6 +21,10 @@ export function createTts(cfg: Config['tts']): Tts {
     case 'piper':
       return { label: `piper (${path.basename(cfg.piperVoice)})`, speak: (t, o) => piperSpeak(cfg, t, o) };
     case 'openai':
+      if (!cfg.openaiApiKey && /api\.openai\.com/.test(cfg.openaiBaseUrl)) {
+        console.warn('[tts] TTS_ENGINE=openai needs TTS_API_KEY for OpenAI; using the built-in Piper voice instead');
+        return createTts({ ...cfg, engine: 'piper' });
+      }
       return { label: `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice})`, speak: (t, o) => openaiSpeak(cfg, t, o) };
     default:
       return { label: 'none (silent clips)', speak: async () => null };

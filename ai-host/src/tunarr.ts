@@ -122,7 +122,7 @@ export class TunarrClient {
   }
 
   /** Starts a scan and waits (up to timeoutMs) for it to finish. */
-  async scanAndWait(sourceId: string, timeoutMs = 120_000, pollMs = 2000): Promise<void> {
+  async scanAndWait(sourceId: string, timeoutMs = 5 * 60_000, pollMs = 3000): Promise<void> {
     await this.req('POST', `/media-sources/${sourceId}/scan?forceScan=true`);
     const deadline = Date.now() + timeoutMs;
     let sawActivity = false;
