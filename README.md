@@ -112,6 +112,35 @@ Two limits to plan around:
 
 [Kometa](https://kometa.wiki) fits here: it builds Plex collections and labels from IMDb, TMDb, TVDB, Trakt and Letterboxd lists (for example a Christmas collection, or a `Kids Safe` label on everything rated G/PG/TV-Y/TV-G). Tunarr imports each collection as a tag on the next scan, and the saved search picks up new items on the next schedule generation, so the channel "sticks" as your library grows. Kometa isn't part of this compose file yet.
 
+## AI programmer: channels with a mood
+
+Like SUB/WAVE picking the next song to fit the vibe, the AI host can program whole channels. Open **`http://<server>:8090/`** (the AI host's WebUI on Unraid). Every Tunarr channel is listed. For one channel:
+
+1. Write a **mood** in plain words, e.g. *"late night dread: slow-burn horror and paranoid thrillers, 70s and 80s, no comedy"* or *"cozy Sunday: warm comedies and gentle adventures"*.
+2. Set any **rules**: highest rating, genres to include or never include, Plex/Jellyfin **labels or collections** to require or exclude (this is where Kometa's work plugs in), years, length, libraries. Rules are enforced in code and never broken, even by the AI.
+3. Pick the **order** (*Flow* chains each film into one that fits after it; or release year, title, shuffle), where movies **start** (half hours by default), and how often it **rebuilds** (daily at 04:00 by default, weekly, or only by hand).
+4. **Preview** shows exactly what would air, with times. **Rebuild now** (tick the box first) writes it into Tunarr straight away. Tick **Programmer manages this channel** and Save to have it rebuilt on schedule; the first build happens within a few minutes.
+
+What it does in Tunarr: it reads the movies Tunarr already imported from Plex/Jellyfin (genre, year, content rating, labels/collections, summary), chooses enough for the build length (48 hours for daily rebuilds, 8 days for weekly, so the channel never runs dry), orders them, and saves them as the channel's programming with Tunarr's API. The guide in Tunarr, Plex and Jellyfin updates as for any edit. It avoids repeating a film aired in the last 7 days (adjustable) when the library allows.
+
+- **Breaks.** With "Movies start on: half hours", the time between a movie's end and the next half hour is a flex gap. Tunarr fills flex from the channel's filler, so in Tunarr open the channel → **Filler** (or Flex) and add the **AI Host** filler lists. That is where the station IDs, promos and fake ads air. Choose "No breaks" to run movies back to back.
+- **It replaces the channel's lineup.** A channel the programmer manages should be programmed only by it: a time-slot schedule built in Tunarr is overwritten. Channels you don't switch on are never touched.
+- **Without an AI key** (`LLM_PROVIDER=none`) a built-in programmer reads the mood with a vocabulary of genres, eras ("80s", "classic"), seasons ("christmas") and "no …" phrases, scores every film, and chains them by shared genres, labels and era. **With an LLM** (local or cloud), the built-in programmer first narrows the library to films that pass the rules, then the model picks and orders them like a programming director and says why for each one; its answer is checked against that list.
+- Movies only for now; TV episodes are not scheduled by the programmer yet.
+- Plans and history are saved in `programmer.json` in the clips folder.
+
+## Local LLM (no cloud key)
+
+Both the clip writer and the programmer can use a model running on your own hardware:
+
+| Server | `LLM_PROVIDER` | `LLM_BASE_URL` | `LLM_MODEL` |
+| --- | --- | --- | --- |
+| [Ollama](https://ollama.com) (Unraid Community Apps, or `--profile ollama` here) | `ollama` | `http://<server-ip>:11434`, or `http://ollama:11434` on the same Docker network | e.g. `llama3.2`, `qwen2.5:14b` |
+| LM Studio (on a PC, server mode) | `openai` | `http://<pc-ip>:1234/v1` | the model id LM Studio shows |
+| LocalAI, llama.cpp server, vLLM, Open WebUI's API | `openai` | that server's `/v1` URL | its model name |
+
+No API key is needed for local servers. Picking a lineup is a much longer prompt than a station ID: a 7–8B model works for clips, while a 14B-class model gives noticeably better lineups. On CPU-only hardware raise `PROGRAMMER_LLM_TIMEOUT_MS` (default 5 minutes) and lower `PROGRAMMER_MAX_POOL` (default 120 films) if the model's context is short. If the model times out or answers badly, the built-in programmer takes over for that build.
+
 ## Settings
 
 All settings are environment variables in `.env`; [.env.example](.env.example) documents each one. The main ones:
@@ -125,6 +154,9 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `KEEP_STATION_IDS` / `KEEP_COMMERCIALS` / `KEEP_PROMOS` | 6 / 12 / 8 | Clips kept per kind |
 | `MAX_COMMERCIAL_SECONDS` | 30 | Longest fake ad |
 | `GENERATE_EVERY_MINUTES` | 60 | Top-up interval |
+| `PROGRAMMER_ENABLED` | `true` | Scheduled rebuilds of channels switched on in the programmer |
+| `PROGRAMMER_USE_LLM` | `true` | Let the LLM choose and order films |
+| `PROGRAMMER_LLM_TIMEOUT_MS` / `PROGRAMMER_MAX_POOL` | 300000 / 120 | Room for slow local models |
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
 

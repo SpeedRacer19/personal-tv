@@ -1,0 +1,114 @@
+// The programmer's web page and JSON API, served on the status port.
+//   GET  /                                   the page
+//   GET  /api/programmer                     channels, plans, libraries, genres, labels
+//   PUT  /api/programmer/channels/:id        save a channel's plan
+//   POST /api/programmer/channels/:id/preview  plan a lineup without writing it
+//   POST /api/programmer/channels/:id/rebuild  plan and write it into Tunarr now
+//   POST /api/programmer/library/refresh     re-read the movie library from Tunarr
+
+import type http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { facets, RATING_CHOICES } from './catalog.js';
+import { PlanSchema, ORDERS, PAD_MINUTES, REFRESHES } from './plans.js';
+import { defaultHours, type Programmer } from './index.js';
+
+const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
+
+function send(res: http.ServerResponse, code: number, body: unknown) {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > 256 * 1024) throw new Error('request too large');
+    chunks.push(c as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString('utf8').trim();
+  return text ? JSON.parse(text) : undefined;
+}
+
+/** Handles the request if it is one of ours; returns false otherwise. */
+export function programmerRoutes(programmer: Programmer) {
+  return async (req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const p = url.pathname;
+    if (req.method === 'GET' && (p === '/' || p === '/programmer')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(PAGE);
+      return true;
+    }
+    if (!p.startsWith('/api/programmer')) return false;
+    try {
+      if (req.method === 'GET' && p === '/api/programmer') {
+        send(res, 200, await overview(programmer));
+        return true;
+      }
+      if (req.method === 'POST' && p === '/api/programmer/library/refresh') {
+        const c = await programmer.getCatalog(true);
+        send(res, 200, { films: c.films.length, libraries: c.libraries.length });
+        return true;
+      }
+      const m = p.match(/^\/api\/programmer\/channels\/([\w-]+)(?:\/(preview|rebuild))?$/);
+      if (m) {
+        const id = m[1]!;
+        const action = m[2];
+        const body = await readBody(req);
+        if (req.method === 'PUT' && !action) {
+          send(res, 200, await programmer.plans.setPlan(id, body));
+          return true;
+        }
+        if (req.method === 'POST' && action) {
+          const plan = body === undefined ? undefined : PlanSchema.parse(body);
+          if (action === 'rebuild' && plan) await programmer.plans.setPlan(id, plan);
+          const r = await programmer.build(id, { write: action === 'rebuild', plan });
+          send(res, 200, r);
+          return true;
+        }
+      }
+      send(res, 404, { error: 'not found' });
+    } catch (err) {
+      send(res, 400, { error: (err as Error).message });
+    }
+    return true;
+  };
+}
+
+async function overview(programmer: Programmer) {
+  const [channels, catalog] = await Promise.all([
+    programmer.tunarr.channels(),
+    programmer.getCatalog().catch((err: Error) => ({ error: err.message })),
+  ]);
+  const cat = 'error' in catalog ? null : catalog;
+  return {
+    enabled: programmer.cfg.programmer.enabled,
+    ai: programmer.usesAi ? programmer.llm.label : null,
+    timezone: programmer.cfg.station.timezone,
+    catalogError: 'error' in catalog ? catalog.error : null,
+    films: cat?.films.length ?? 0,
+    skippedNoDuration: cat?.skippedNoDuration ?? 0,
+    libraries: cat?.libraries ?? [],
+    ...(cat ? facets(cat.films) : { genres: [], tags: [] }),
+    choices: { ratings: RATING_CHOICES, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES },
+    lastTick: programmer.lastTick,
+    channels: channels.map((c) => {
+      const plan = programmer.plans.plan(c.id);
+      const st = programmer.plans.state(c.id);
+      return {
+        id: c.id,
+        name: c.name,
+        number: c.number,
+        hasPlan: programmer.plans.hasPlan(c.id),
+        plan,
+        defaultHours: defaultHours(plan),
+        lastRunAt: st.lastRunAt ?? null,
+        lastError: st.lastError ?? null,
+        lastLineup: st.lastLineup ?? null,
+      };
+    }),
+  };
+}
