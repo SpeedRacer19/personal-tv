@@ -1,0 +1,196 @@
+// Talks to Tunarr's REST API (checked against chrisbenincasa/tunarr @8895cb4):
+//   - keeps one local media source whose libraries are our clip folders,
+//   - rescans it after new clips land,
+//   - mirrors each folder into a filler list Tunarr channels can use,
+//   - reads the guide so promos can name real upcoming programmes.
+
+import type { Config } from './config.js';
+import type { ClipKind } from './scripts.js';
+
+export const SOURCE_NAME = 'AI Host Clips';
+
+export const FOLDERS: Record<ClipKind, string> = {
+  'station-id': 'station-ids',
+  commercial: 'commercials',
+  promo: 'promos',
+};
+
+export const FILLER_NAMES: Record<ClipKind, string> = {
+  'station-id': 'AI Host · Station IDs',
+  commercial: 'AI Host · Fake Commercials',
+  promo: 'AI Host · Promos',
+};
+
+type LocalSource = {
+  id: string;
+  type: 'local';
+  name: string;
+  mediaType: string;
+  paths: string[];
+  libraries: { id: string; externalKey: string; name: string }[];
+};
+
+type ContentProgram = {
+  type: 'content';
+  id: string;
+  duration: number;
+  program?: { externalId?: string; title?: string };
+  [k: string]: unknown;
+};
+
+export type GuideProgram = {
+  type: string;
+  start: number;
+  stop: number;
+  title?: string;
+  program?: {
+    type?: string;
+    title?: string;
+    summary?: string | null;
+    show?: { title?: string };
+  };
+};
+
+export type GuideChannel = { id: string; name: string; number: number; programs: GuideProgram[] };
+
+export class TunarrClient {
+  constructor(
+    private cfg: Config['tunarr'],
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (this.cfg.user && this.cfg.password) {
+      headers.Authorization = `Basic ${Buffer.from(`${this.cfg.user}:${this.cfg.password}`).toString('base64')}`;
+    }
+    const res = await this.fetchImpl(`${this.cfg.url}/api${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Tunarr ${method} ${path} → ${res.status}: ${text.slice(0, 300)}`);
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  async version(): Promise<{ tunarr: string }> {
+    return this.req('GET', '/version');
+  }
+
+  /** Paths of our clip folders as Tunarr sees them. */
+  folderPaths(): Record<ClipKind, string> {
+    const base = this.cfg.clipsPath.replace(/\/+$/, '');
+    return {
+      'station-id': `${base}/${FOLDERS['station-id']}`,
+      commercial: `${base}/${FOLDERS.commercial}`,
+      promo: `${base}/${FOLDERS.promo}`,
+    };
+  }
+
+  async ensureSource(): Promise<LocalSource> {
+    const wanted = Object.values(this.folderPaths());
+    const find = async () =>
+      (await this.req<LocalSource[]>('GET', '/media-sources')).find((s) => s.type === 'local' && s.name === SOURCE_NAME);
+    let source = await find();
+    if (!source) {
+      await this.req('POST', '/media-sources', {
+        type: 'local',
+        name: SOURCE_NAME,
+        mediaType: 'other_videos',
+        paths: wanted,
+        pathReplacements: [],
+      });
+      source = await find();
+      if (!source) throw new Error('Created the clips media source but Tunarr does not list it');
+      console.log(`[tunarr] created local media source "${SOURCE_NAME}"`);
+    } else if (wanted.some((p) => !source!.paths.includes(p))) {
+      await this.req('PUT', `/media-sources/${source.id}`, {
+        id: source.id,
+        type: 'local',
+        name: SOURCE_NAME,
+        mediaType: 'other_videos',
+        paths: Array.from(new Set([...source.paths, ...wanted])),
+        pathReplacements: [],
+      });
+      source = (await find())!;
+      console.log('[tunarr] added missing clip folders to the media source');
+    }
+    return source;
+  }
+
+  /** Starts a scan and waits (up to timeoutMs) for it to finish. */
+  async scanAndWait(sourceId: string, timeoutMs = 120_000, pollMs = 2000): Promise<void> {
+    await this.req('POST', `/media-sources/${sourceId}/scan?forceScan=true`);
+    const deadline = Date.now() + timeoutMs;
+    let sawActivity = false;
+    for (let polls = 1; Date.now() < deadline; polls++) {
+      await sleep(pollMs);
+      const status = await this.req<{ state: string }>('GET', `/media-sources/${sourceId}/all/status`).catch(() => null);
+      if (!status) continue;
+      if (status.state === 'queued' || status.state === 'in_progress') sawActivity = true;
+      // A small scan can finish between polls, so after a few idle polls
+      // count it as done even if we never saw it running.
+      if (status.state === 'not_scanning' && (sawActivity || polls >= 3)) return;
+    }
+    console.warn('[tunarr] scan still running after timeout; continuing');
+  }
+
+  async libraryPrograms(libraryId: string): Promise<ContentProgram[]> {
+    const out: ContentProgram[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = await this.req<{ result: ContentProgram[]; total: number }>(
+        'GET',
+        `/media-libraries/${libraryId}/programs?limit=100&offset=${offset}`,
+      );
+      out.push(...page.result);
+      if (page.result.length < 100 || out.length >= page.total) break;
+    }
+    return out;
+  }
+
+  /**
+   * Makes each kind's filler list hold exactly the clips that exist on disk
+   * now (`present` holds Tunarr-side file paths). Lists are created on first
+   * run; Tunarr refuses empty lists, so a kind with no clips is left alone.
+   */
+  async syncFillerLists(source: LocalSource, present: Set<string>): Promise<Record<ClipKind, number>> {
+    const lists = await this.req<{ id: string; name: string }[]>('GET', '/filler-lists');
+    const paths = this.folderPaths();
+    const counts = { 'station-id': 0, commercial: 0, promo: 0 } as Record<ClipKind, number>;
+    for (const kind of Object.keys(FOLDERS) as ClipKind[]) {
+      const library = source.libraries.find((l) => trimSlash(l.externalKey) === trimSlash(paths[kind]));
+      if (!library) continue;
+      const programs = (await this.libraryPrograms(library.id)).filter(
+        (p) => p.program?.externalId && present.has(p.program.externalId),
+      );
+      counts[kind] = programs.length;
+      if (!programs.length) continue;
+      const name = FILLER_NAMES[kind];
+      const existing = lists.find((l) => l.name === name);
+      if (existing) {
+        await this.req('PUT', `/filler-lists/${existing.id}`, { name, programs });
+      } else {
+        await this.req('POST', '/filler-lists', { name, programs });
+        console.log(`[tunarr] created filler list "${name}"`);
+      }
+    }
+    return counts;
+  }
+
+  async guide(from: Date, to: Date): Promise<GuideChannel[]> {
+    const q = `dateFrom=${encodeURIComponent(from.toISOString())}&dateTo=${encodeURIComponent(to.toISOString())}`;
+    const byId = await this.req<Record<string, GuideChannel>>('GET', `/guide/channels?${q}`);
+    return Object.values(byId).sort((a, b) => a.number - b.number);
+  }
+}
+
+function trimSlash(p: string): string {
+  return p.replace(/\/+$/, '');
+}
+
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}

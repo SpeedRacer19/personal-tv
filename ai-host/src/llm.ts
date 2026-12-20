@@ -1,0 +1,76 @@
+// Thin LLM layer. Provider choice follows Sub/Wave's controller/src/llm
+// (Vercel AI SDK, Ollama for local models, OpenAI-compatible or Anthropic for
+// cloud), cut down to the one call this service needs: system + prompt in,
+// text out. Returns null when no provider is set or the call fails, so the
+// caller can fall back to templates and the station never goes without IDs.
+
+import { generateText, type LanguageModel } from 'ai';
+import { createOpenAI } from '@ai-sdk/openai';
+import { createAnthropic } from '@ai-sdk/anthropic';
+import { createOllama } from 'ai-sdk-ollama';
+import type { Config } from './config.js';
+
+export type Llm = {
+  label: string;
+  write(system: string, prompt: string): Promise<string | null>;
+};
+
+const DEFAULT_MODELS: Record<string, string> = {
+  ollama: 'llama3.2',
+  openai: 'gpt-5-mini',
+  anthropic: 'claude-haiku-5-5',
+};
+
+function buildModel(cfg: Config['llm']): LanguageModel | null {
+  const model = cfg.model || DEFAULT_MODELS[cfg.provider] || '';
+  switch (cfg.provider) {
+    case 'ollama':
+      return createOllama({ baseURL: cfg.baseUrl || 'http://ollama:11434' })(model);
+    case 'openai': {
+      // Any OpenAI-compatible server (OpenAI, OpenRouter, LM Studio, vLLM...).
+      const provider = createOpenAI({
+        apiKey: cfg.apiKey || 'not-needed',
+        ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}),
+      });
+      return cfg.baseUrl ? provider.chat(model) : provider(model);
+    }
+    case 'anthropic':
+      return createAnthropic({
+        apiKey: cfg.apiKey,
+        ...(cfg.baseUrl ? { baseURL: cfg.baseUrl } : {}),
+      })(model);
+    default:
+      return null;
+  }
+}
+
+export function createLlm(cfg: Config['llm']): Llm {
+  const model = buildModel(cfg);
+  if (!model) {
+    return { label: 'templates only', write: async () => null };
+  }
+  const label = `${cfg.provider}:${cfg.model || DEFAULT_MODELS[cfg.provider]}`;
+  return {
+    label,
+    async write(system, prompt) {
+      try {
+        const { text } = await generateText({
+          model,
+          system,
+          prompt,
+          abortSignal: AbortSignal.timeout(cfg.timeoutMs),
+        });
+        return stripThinking(text);
+      } catch (err) {
+        console.warn(`[llm] ${label} failed: ${(err as Error).message}`);
+        return null;
+      }
+    },
+  };
+}
+
+// Reasoning models sometimes leave <think> blocks in plain text output.
+// Same idea as Sub/Wave's llm/sdk.ts stripThinking().
+export function stripThinking(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
