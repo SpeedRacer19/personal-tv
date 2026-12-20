@@ -38,6 +38,13 @@ With the defaults (`LLM_PROVIDER=none`, `TTS_ENGINE=piper`) everything runs offl
 
 Promos only cover programmes at least an hour away, and each one is deleted (and dropped from its filler list) before its show starts, so a promo never airs after the fact. Promos for one channel can air on any channel that uses the list, like real cross-promotion.
 
+What the clips look like (watch them all at `http://<server>:8090/clips`):
+
+- **Station IDs**: station name, tagline, a drifting backdrop of an upcoming title, and an "UP NEXT" ticker with times and channel numbers.
+- **Promos**: the title's poster slides in over its backdrop, with "COMING UP", the air time and a `CH 5 · ACTION MOVIES` bug.
+- **Fake commercials**: six formats, each with its own look and voice: infomercial (flashing price, fake phone number), luxury (serif, black and gold), retro 80s (neon grid), pharma (side effects race along the bottom), tech launch (minimal), and local business (fake address).
+- Music sits under the voice and ducks while the host speaks. If an OpenAI-compatible voice fails (bad or missing key), the built-in Piper voice takes over, so clips are never silent.
+
 ## Unraid
 
 Install Tunarr from Community Apps, then run only the AI host from this repo.
@@ -123,18 +130,11 @@ All settings are environment variables in `.env`; [.env.example](.env.example) d
 | `HOST_NAME`, `HOST_PERSONA` | Max, a late-night announcer | How the AI host writes |
 | `LLM_PROVIDER` | `none` | `none`, `ollama`, `openai` (or compatible), `anthropic` |
 | `TTS_ENGINE` | `piper` | `piper` (offline), `openai` (OpenAI-compatible speech, e.g. Kokoro-FastAPI), `none` |
+| `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
+| `CLIP_ARTWORK` | `true` | Promos show the title's poster over its backdrop; station IDs use a backdrop of something coming up. Art comes from Tunarr, which gets it from Plex/Jellyfin |
 | `KEEP_STATION_IDS` / `KEEP_COMMERCIALS` / `KEEP_PROMOS` | 6 / 12 / 8 | Clips kept per kind |
 | `MAX_COMMERCIAL_SECONDS` | 30 | Longest fake ad |
 | `GENERATE_EVERY_MINUTES` | 60 | Top-up interval |
-| `MUSIC_DIR` (mount `/music`) | `/music` | Royalty-free tracks for clip beds. Empty: a generated groove (chords, bass, drums) that fits the kind of clip |
-| `CLIP_ARTWORK` | `true` | Promos show the title's poster over its backdrop; station IDs use a backdrop of something coming up. Art comes from Tunarr, which gets it from Plex/Jellyfin |
-
-### What the clips look like
-
-- **Station IDs**: station name, tagline, a drifting backdrop of an upcoming title, and an "UP NEXT" ticker with times and channel numbers.
-- **Promos**: the title's poster slides in over its backdrop, with "COMING UP", the air time and a `CH 5 · ACTION MOVIES` bug.
-- **Fake commercials**: six formats, each with its own look and voice: infomercial (flashing price, fake phone number), luxury (serif, black and gold), retro 80s (neon grid), pharma (side effects race along the bottom), tech launch (minimal), and local business (fake address).
-- Music sits under the voice and ducks while the host speaks. If an OpenAI-compatible voice fails (bad or missing key), the built-in Piper voice takes over, so clips are never silent.
 
 The LLM is told to invent brands and never name real companies or people. If it returns anything unusable, the clip falls back to a template.
 
