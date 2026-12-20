@@ -473,3 +473,40 @@ test('the page never waits on a library read; stale copies refresh in the backgr
   const again = new Programmer(programmer.cfg, programmer.llm, new TunarrClient(programmer.cfg.tunarr, (async () => { throw new Error('down'); }) as any), new PlanStore(path.join(dir, 'p.json')));
   assert.equal((await again.getCatalog()).films.length, second.films);
 });
+
+test('holiday channel plays the current holiday, skips thin ones, and rebuilds when it changes', async () => {
+  const { programmer } = await setup();
+  const plan = PlanSchema.parse({ enabled: true, holiday: true, holidayMinTitles: 1, lineupHours: 6, padMinutes: 30, refresh: 'manual' });
+  await programmer.plans.setPlan('ch-1', plan);
+  const dec20 = Date.parse('2026-12-20T03:00:00Z');
+  const r = await programmer.build('ch-1', { write: true, now: dec20 });
+  assert.equal(r.holiday?.name, 'Christmas');
+  assert.deepEqual([...new Set(r.items.map((i) => i.title))], ['Snow Day'], 'only Christmas titles');
+  assert.ok(r.excluded['not Christmas']! > 0);
+  assert.equal(r.holiday?.next?.name, 'Halloween', 'holidays with no matching titles are skipped');
+  assert.equal(programmer.plans.state('ch-1').holiday, 'christmas');
+  // Too few Christmas titles for the minimum: on to the next holiday that has enough.
+  const strict = PlanSchema.parse({ ...plan, holidayMinTitles: 2 });
+  const r2 = await programmer.build('ch-1', { write: false, plan: strict, now: dec20 });
+  assert.equal(r2.holiday?.name, 'Halloween');
+  assert.ok(r2.holiday!.skipped.some((s) => s.startsWith('Christmas')));
+  assert.ok(r2.items.every((i) => ['Hollow Pines', 'The Long Night', 'Basement', 'Unrated Thing'].includes(i.title)), r2.items.map((i) => i.title).join());
+  // The day after Christmas the holiday has changed, so the next check rebuilds it.
+  const dec26 = Date.parse('2026-12-26T00:10:00+07:00');
+  await programmer.tick(dec26);
+  assert.deepEqual(programmer.lastTick!.ran, ['Late Night'], JSON.stringify(programmer.lastTick));
+  assert.equal(programmer.plans.state('ch-1').lastRunAt, dec26);
+  assert.equal(programmer.plans.state('ch-1').holiday, 'halloween');
+  // Nothing changed since: no rebuild on the next check.
+  await programmer.tick(dec26 + 5 * MIN);
+  assert.deepEqual(programmer.lastTick!.ran, []);
+});
+
+test('holiday channel resting between holidays uses its mood', async () => {
+  const { programmer } = await setup();
+  const plan = PlanSchema.parse({ enabled: true, holiday: true, holidayGaps: true, holidayMinTitles: 1, mood: 'comedy', lineupHours: 4 });
+  const r = await programmer.build('ch-1', { write: false, plan, now: Date.parse('2026-11-15T03:00:00Z') });
+  assert.equal(r.holiday?.name, null);
+  assert.ok(r.notes.some((n) => n.includes('No holiday right now')));
+  assert.ok(r.items.length > 0);
+});

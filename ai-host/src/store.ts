@@ -19,6 +19,8 @@ export type ClipRecord = {
   brand?: string;
   /** Promos only: guide key "channelId|start|title" so one airing gets one promo. */
   promoKey?: string;
+  /** Holiday station IDs: "holidayId:dayMs"; they expire when the holiday ends. */
+  occasion?: string;
 };
 
 export class ClipStore {
