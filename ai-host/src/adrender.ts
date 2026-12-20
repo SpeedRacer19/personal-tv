@@ -63,15 +63,15 @@ function finish(effect: Effect, s: (n: number) => number): string {
   switch (effect) {
     case 'vhs':
       return (
-        `rgbashift=rh=-${s(5)}:bh=${s(5)}:rv=${s(1)},noise=alls=10:allf=t,eq=saturation=1.22:contrast=1.05,` +
+        `rgbashift=rh=-${s(5)}:bh=${s(5)}:rv=${s(1)},noise=alls=6:allf=t,eq=saturation=1.22:contrast=1.05,` +
         `drawgrid=w=iw:h=${Math.max(2, s(4))}:t=1:c=black@0.16,vignette=PI/5`
       );
     case 'camcorder':
-      return `noise=alls=8:allf=t,eq=saturation=1.3:contrast=1.06:gamma=1.04,unsharp=5:5:0.5,vignette=PI/6`;
+      return `noise=alls=4:allf=t,eq=saturation=1.3:contrast=1.06:gamma=1.04,vignette=PI/6`;
     case 'film':
-      return `noise=alls=6:allf=t,vignette=PI/4,drawbox=x=0:y=0:w=iw:h=${s(110)}:color=black:t=fill,drawbox=x=0:y=ih-${s(110)}:w=iw:h=${s(110)}:color=black:t=fill`;
+      return `noise=alls=4:allf=t,vignette=PI/4,drawbox=x=0:y=0:w=iw:h=${s(110)}:color=black:t=fill,drawbox=x=0:y=ih-${s(110)}:w=iw:h=${s(110)}:color=black:t=fill`;
     case 'grain':
-      return `noise=alls=4:allf=t`;
+      return `noise=alls=3:allf=t`;
     default:
       return '';
   }
@@ -196,7 +196,8 @@ export async function renderAd(cfg: Config['clips'], input: RenderInput, rand = 
       '-filter_complex', chains.join(';'),
       '-map', '[v]', '-map', '[a]',
       '-t', String(D),
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-r', '30', '-pix_fmt', 'yuv420p',
+      // Film grain is costly to encode; the cap keeps a grainy 30 s ad around 20 MB.
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', `${Math.round((5 * H) / 1080) + 1}M`, '-bufsize', '12M', '-r', '30', '-pix_fmt', 'yuv420p',
       '-c:a', 'aac', '-b:a', '160k', '-ar', '48000',
       '-movflags', '+faststart',
       input.outPath,
