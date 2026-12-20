@@ -311,6 +311,22 @@ details.ch .pill { flex: none; }
 .logo-card .actions { margin-top: 14px; padding-top: 14px; }
 .logo-card label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--dim); }
 
+/* ---------- system page: health checks ---------- */
+.health { margin-bottom: 24px; }
+.hc-list { display: flex; flex-direction: column; gap: 10px; }
+.hc { padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 10px; background: rgba(13, 17, 22, .35); }
+.hc-bad { border-color: rgba(248, 113, 113, .4); background: rgba(248, 113, 113, .05); }
+.hc-warn { border-color: rgba(251, 191, 36, .35); background: rgba(251, 191, 36, .04); }
+.hc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hc-area { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--dimmer); }
+.hc-title { font-weight: 600; color: #fff; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hc-detail { font-size: 13px; color: var(--text-2); margin-top: 6px; overflow-wrap: anywhere; }
+.hc-fix { font-size: 13px; color: var(--dim); margin-top: 6px; overflow-wrap: anywhere; user-select: text; }
+.hc-fix b { color: var(--accent); font-weight: 600; }
+.hc-allgood { padding: 12px 14px; border-radius: 10px; font-size: 13px; color: var(--ok); border: 1px solid rgba(52, 211, 153, .3); background: rgba(52, 211, 153, .06); }
+.health details { margin-top: 12px; }
+.health summary { cursor: pointer; font-size: 13px; color: var(--dim); margin-bottom: 10px; }
+
 /* ---------- setup wizard ---------- */
 .banner.ok { background: rgba(var(--ok-rgb), .07); border-color: rgba(var(--ok-rgb), .35); color: #bbf7d0; }
 .banner.info { background: var(--accent-soft); border-color: rgba(var(--accent-rgb), .35); color: var(--text-2); }
