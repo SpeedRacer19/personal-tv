@@ -1,30 +1,172 @@
-// Text to speech. Two engines:
+// Text to speech. Engines (ElevenLabs is reachable through subwave with
+// SUBWAVE_ENGINE=elevenlabs, using the key saved in Sub/Wave):
 //   - piper: the built-in CPU voice baked into the image. The wrapper is
-//     adapted from Sub/Wave's controller/src/audio/piper.ts (MIT).
-//   - openai: any OpenAI-compatible /audio/speech endpoint, which covers
-//     OpenAI itself and self-hosted servers such as Kokoro-FastAPI.
-// 'none' makes silent clips (useful for testing rendering without a voice).
+//     adapted from Sub/Wave's controller/src/audio/piper.ts (MIT). Always the
+//     fallback, so a clip never goes out silent.
+//   - subwave: speaks through a Sub/Wave station's own engines (Kokoro,
+//     PocketTTS, Chatterbox, its OpenAI/ElevenLabs voices) using the admin
+//     voice-sample endpoint, POST /api/settings/tts/preview, which returns the
+//     rendered audio. That endpoint takes at most 200 characters, so text is
+//     spoken a sentence at a time and joined with short, natural pauses.
+//   - openai: any OpenAI-compatible /audio/speech endpoint: OpenAI itself or a
+//     self-hosted Kokoro-FastAPI.
+//   - none: silent clips (useful for testing rendering).
+//
+// Each clip asks for a voice "role" (station-id, promo, intro, or the ad
+// format), so station IDs get an announcer, promos a trailer voice, and each
+// fake-ad style its own voice and pace. TTS_VOICES overrides any of them.
 
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from './config.js';
 import { retiredModelHint } from './llm.js';
+import { run } from './render.js';
 
 export type Tts = {
   label: string;
   /** Writes speech for `text` to `outPath` and returns the path, or null for no voice. */
-  speak(text: string, outPath: string): Promise<string | null>;
+  speak(text: string, outPath: string, role?: string): Promise<string | null>;
 };
 
+export type VoicePick = { engine?: string; voice: string; speed: number };
+
+/**
+ * Kokoro voices per role. Picked from Kokoro's better-graded voices: a warm
+ * announcer for idents, a deeper trailer voice for promos, and a distinct
+ * voice and pace for each fake-ad style.
+ */
+export const KOKORO_VOICES: Record<string, VoicePick> = {
+  'station-id': { voice: 'am_michael', speed: 1.0 },
+  promo: { voice: 'am_fenrir', speed: 0.95 },
+  intro: { voice: 'am_michael', speed: 0.98 },
+  commercial: { voice: 'af_heart', speed: 1.05 },
+  infomercial: { voice: 'am_puck', speed: 1.12 },
+  luxury: { voice: 'bf_emma', speed: 0.88 },
+  retro: { voice: 'af_bella', speed: 1.1 },
+  pharma: { voice: 'af_heart', speed: 1.0 },
+  tech: { voice: 'bm_george', speed: 0.94 },
+  local: { voice: 'af_aoede', speed: 1.02 },
+};
+
+/** Speaking style per role for OpenAI's gpt-4o-mini-tts. */
+const OPENAI_STYLES: Record<string, string> = {
+  'station-id': 'A warm, confident TV station announcer.',
+  promo: 'A deep, dramatic movie-trailer narrator, building excitement.',
+  intro: 'A friendly late-night host introducing the next feature.',
+  infomercial: 'A loud, fast, over-excited late-night infomercial host.',
+  luxury: 'A slow, hushed, breathy luxury perfume commercial voice.',
+  retro: 'A cheesy, high-energy 1980s kids cereal commercial announcer.',
+  pharma: 'A calm, reassuring pharmaceutical ad voice. Read the side effects quickly.',
+  tech: 'A minimal, calm tech keynote voice with dramatic pauses.',
+  local: 'A folksy, friendly small-town business owner.',
+};
+
+/** Parses TTS_VOICES: "role=voice", "role=voice@speed", "role=engine:voice@speed", comma separated. */
+export function parseVoiceMap(spec: string): Record<string, VoicePick> {
+  const out: Record<string, VoicePick> = {};
+  for (const part of spec.split(',')) {
+    const m = /^\s*([\w-]+)\s*=\s*(?:([\w-]+):)?([^@\s]+)\s*(?:@\s*([\d.]+))?\s*$/.exec(part);
+    if (!m) continue;
+    const speed = Number(m[4]);
+    out[m[1]!.toLowerCase()] = { engine: m[2], voice: m[3]!, speed: Number.isFinite(speed) && speed > 0 ? speed : 1 };
+  }
+  return out;
+}
+
+/** The voice for a role: an override, then the built-in pick, then the role's family, then the default. */
+export function pickVoice(role: string | undefined, overrides: Record<string, VoicePick>, defaults: Record<string, VoicePick>, fallback: VoicePick): VoicePick {
+  const keys = role ? [role, ROLE_FAMILY[role] ?? ''].filter(Boolean) : [];
+  for (const k of keys) if (overrides[k]) return overrides[k]!;
+  for (const k of keys) if (defaults[k]) return defaults[k]!;
+  return overrides.default ?? fallback;
+}
+
+const ROLE_FAMILY: Record<string, string> = {
+  infomercial: 'commercial',
+  luxury: 'commercial',
+  retro: 'commercial',
+  pharma: 'commercial',
+  tech: 'commercial',
+  local: 'commercial',
+};
+
+/**
+ * Splits text into chunks of at most `max` characters at sentence ends, then
+ * commas, then spaces. Each chunk says how long a pause should follow it.
+ */
+export function splitForSpeech(text: string, max = 190): { text: string; pause: number }[] {
+  const sentences = text.replace(/\s+/g, ' ').trim().match(/[^.!?…]+(?:\.\.\.|[.!?…]+)?["')\]]*\s*/g) ?? [];
+  const out: { text: string; pause: number }[] = [];
+  const pauseAfter = (s: string) => (/(\.\.\.|…)\W*$/.test(s) ? 0.55 : /[!?]\W*$/.test(s) ? 0.32 : /\.\W*$/.test(s) ? 0.38 : 0.15);
+  const pushPieces = (s: string) => {
+    let rest = s.trim();
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf(', ', max);
+      if (cut < max / 3) cut = rest.lastIndexOf(' ', max);
+      if (cut < 1) cut = max;
+      out.push({ text: rest.slice(0, cut + 1).trim(), pause: 0.15 });
+      rest = rest.slice(cut + 1).trim();
+    }
+    if (rest) out.push({ text: rest, pause: pauseAfter(rest) });
+  };
+  for (const s of sentences) if (s.trim()) pushPieces(s);
+  // Merge short neighbours so each request carries a natural phrase.
+  const merged: { text: string; pause: number }[] = [];
+  for (const c of out) {
+    const last = merged[merged.length - 1];
+    if (last && last.text.length < 40 && last.text.length + c.text.length + 1 <= max && last.pause < 0.3) {
+      last.text = `${last.text} ${c.text}`;
+      last.pause = c.pause;
+    } else merged.push({ ...c });
+  }
+  if (merged.length) merged[merged.length - 1]!.pause = 0;
+  return merged;
+}
+
 export function createTts(cfg: Config['tts']): Tts {
+  const overrides = parseVoiceMap(cfg.voices);
+  const piper: Tts = { label: `piper (${path.basename(cfg.piperVoice)})`, speak: (t, o) => piperSpeak(cfg, t, o) };
+
+  /** Wraps an engine so any failure falls back to Piper. */
+  const withPiper = (label: string, speak: Tts['speak'], setting: string): Tts => {
+    let hinted = false;
+    return {
+      label: `${label}, Piper fallback`,
+      speak: async (t, o, role) => {
+        try {
+          return await speak(t, o, role);
+        } catch (err) {
+          const msg = (err as Error).message;
+          console.warn(`[tts] ${label} failed (${msg.slice(0, 200)}); using Piper`);
+          const hint = retiredModelHint(msg, setting);
+          if (hint && !hinted) {
+            hinted = true;
+            console.warn(hint);
+          }
+          return piperSpeak(cfg, t, o);
+        }
+      },
+    };
+  };
+
   switch (cfg.engine) {
     case 'piper':
-      return { label: `piper (${path.basename(cfg.piperVoice)})`, speak: (t, o) => piperSpeak(cfg, t, o) };
-    case 'openai':
+      return piper;
+
+    case 'subwave': {
+      if (!cfg.subwaveUser || !cfg.subwavePassword) {
+        console.warn('[tts] TTS_ENGINE=subwave needs SUBWAVE_USER and SUBWAVE_PASSWORD (the Sub/Wave admin login); using Piper');
+        return piper;
+      }
+      const sw = new SubwaveVoice(cfg, overrides);
+      return withPiper(`subwave (${cfg.subwaveUrl}, ${cfg.subwaveEngine})`, (t, o, r) => sw.speak(t, o, r), 'TTS_VOICES');
+    }
+
+    case 'openai': {
       if (!cfg.openaiApiKey && /api\.openai\.com/.test(cfg.openaiBaseUrl)) {
         console.warn('[tts] TTS_ENGINE=openai needs TTS_API_KEY for OpenAI; using the built-in Piper voice instead');
-        return createTts({ ...cfg, engine: 'piper' });
+        return piper;
       }
       if (/api\.openai\.com/.test(cfg.openaiBaseUrl) && Date.now() < Date.parse('2027-01-07')) {
         console.warn(
@@ -32,28 +174,131 @@ export function createTts(cfg: Config['tts']): Tts {
             'After that the built-in Piper voice takes over automatically. A self-hosted Kokoro-FastAPI server keeps working.',
         );
       }
-      let hinted = false;
-      return {
-        label: `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice}), Piper fallback`,
-        // A clip should never go out silent: if the speech server fails, use Piper.
-        speak: async (t, o) => {
-          try {
-            return await openaiSpeak(cfg, t, o);
-          } catch (err) {
-            const msg = (err as Error).message;
-            console.warn(`[tts] speech server failed (${msg.slice(0, 160)}); using Piper`);
-            const hint = retiredModelHint(msg, 'TTS_MODEL');
-            if (hint && !hinted) {
-              hinted = true;
-              console.warn(hint);
-            }
-            return piperSpeak(cfg, t, o);
-          }
-        },
-      };
+      // Kokoro-FastAPI speaks the same voice ids as Sub/Wave's Kokoro.
+      const kokoro = /kokoro/i.test(cfg.openaiModel) || /:8880\b/.test(cfg.openaiBaseUrl);
+      const fallback = { voice: cfg.openaiVoice, speed: 1 };
+      return withPiper(
+        `openai-compatible (${cfg.openaiModel}/${cfg.openaiVoice})`,
+        (t, o, role) => openaiSpeak(cfg, t, o, pickVoice(role, overrides, kokoro ? KOKORO_VOICES : {}, fallback), role),
+        'TTS_MODEL',
+      );
+    }
+
     default:
       return { label: 'none (silent clips)', speak: async () => null };
   }
+}
+
+/** Kokoro voice ids starting with b are British English. */
+function kokoroLang(voice: string): string | undefined {
+  if (/^b[fm]_/.test(voice)) return 'en-gb';
+  if (/^a[fm]_/.test(voice)) return 'en-us';
+  return undefined;
+}
+
+const CLOUD_PROVIDERS = new Set(['elevenlabs', 'openai', 'fish-audio']);
+
+class SubwaveVoice {
+  /** After a refused login, wait before trying again so Sub/Wave's lockout isn't tripped. */
+  private blockedUntil = 0;
+  private blockReason = '';
+
+  constructor(
+    private cfg: Config['tts'],
+    private overrides: Record<string, VoicePick>,
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  private defaultsFor(engine: string): Record<string, VoicePick> {
+    return engine === 'kokoro' ? KOKORO_VOICES : {};
+  }
+
+  async speak(text: string, outPath: string, role?: string): Promise<string> {
+    if (Date.now() < this.blockedUntil) throw new Error(this.blockReason);
+    if (!text.trim()) throw new Error('Empty TTS text');
+    // Built-in picks are Kokoro voice ids, so they only apply when the engine is Kokoro.
+    const pick = pickVoice(role, this.overrides, this.defaultsFor(this.cfg.subwaveEngine), { voice: '', speed: 1 });
+    const engine = pick.engine ?? this.cfg.subwaveEngine;
+
+    const dir = `${outPath}.parts`;
+    await mkdir(dir, { recursive: true });
+    try {
+      const parts: { file: string; pause: number }[] = [];
+      for (const [i, chunk] of splitForSpeech(text).entries()) {
+        // Pharma ads read their side effects at speed, like the real thing.
+        const fast = role === 'pharma' && /side effects|may include|do not take|talk to your/i.test(chunk.text) ? 1.25 : 1;
+        parts.push({ file: await this.request(engine, pick.voice, pick.speed * fast, chunk.text, path.join(dir, String(i))), pause: chunk.pause });
+      }
+      await joinWithPauses(parts, outPath);
+      return outPath;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  private async request(engine: string, voice: string, speed: number, text: string, stem: string): Promise<string> {
+    const auth = Buffer.from(`${this.cfg.subwaveUser}:${this.cfg.subwavePassword}`).toString('base64');
+    const lang = engine === 'kokoro' ? kokoroLang(voice) : undefined;
+    const res = await this.fetchImpl(`${this.cfg.subwaveUrl}/api/settings/tts/preview`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Basic ${auth}`,
+        // Sub/Wave's console header: refusals come back as JSON, not a password prompt.
+        'X-Subwave-Console': '1',
+      },
+      body: JSON.stringify({
+        // "elevenlabs", "openai" or "fish-audio" mean Sub/Wave's cloud engine with that provider.
+        engine: CLOUD_PROVIDERS.has(engine) ? 'cloud' : engine,
+        ...(CLOUD_PROVIDERS.has(engine) ? { cloudProvider: engine } : {}),
+        voice,
+        speed: Math.round(speed * 100) / 100,
+        text,
+        ...(lang ? { lang } : {}),
+      }),
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (res.status === 401 || res.status === 429) {
+      // Each wrong password counts toward Sub/Wave's admin lockout: stop for a while.
+      this.blockedUntil = Date.now() + 30 * 60_000;
+      this.blockReason =
+        res.status === 401
+          ? 'Sub/Wave refused the admin login. Check SUBWAVE_USER and SUBWAVE_PASSWORD (paused 30 minutes so Sub/Wave does not lock you out)'
+          : 'Sub/Wave has locked admin logins after failed attempts; paused 30 minutes';
+      throw new Error(this.blockReason);
+    }
+    const type = res.headers.get('content-type') ?? '';
+    if (!res.ok || !type.startsWith('audio/')) {
+      let detail = (await res.text()).slice(0, 300);
+      try {
+        detail = (JSON.parse(detail) as { message?: string; error?: string }).message ?? detail;
+      } catch {
+        // keep raw text
+      }
+      throw new Error(`Sub/Wave ${engine} voice "${voice || 'default'}" → HTTP ${res.status}: ${detail}`);
+    }
+    const ext = /mpeg|mp3/.test(type) ? '.mp3' : /ogg/.test(type) ? '.ogg' : '.wav';
+    const file = `${stem}${ext}`;
+    await writeFile(file, Buffer.from(await res.arrayBuffer()));
+    return file;
+  }
+}
+
+/** Joins speech parts into one 24 kHz mono WAV with silence between them. */
+export async function joinWithPauses(parts: { file: string; pause: number }[], outPath: string): Promise<void> {
+  if (!parts.length) throw new Error('No speech to join');
+  const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+  for (const p of parts) args.push('-i', p.file);
+  const chains: string[] = [];
+  const labels: string[] = [];
+  parts.forEach((p, i) => {
+    const pad = p.pause > 0 ? `,apad=pad_dur=${p.pause.toFixed(2)}` : '';
+    chains.push(`[${i}:a]aresample=24000,aformat=sample_fmts=s16:channel_layouts=mono${pad}[p${i}]`);
+    labels.push(`[p${i}]`);
+  });
+  chains.push(`${labels.join('')}concat=n=${parts.length}:v=0:a=1[a]`);
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await run('ffmpeg', [...args, '-filter_complex', chains.join(';'), '-map', '[a]', '-ar', '24000', '-ac', '1', outPath]);
 }
 
 async function piperSpeak(cfg: Config['tts'], text: string, outPath: string): Promise<string> {
@@ -62,6 +307,8 @@ async function piperSpeak(cfg: Config['tts'], text: string, outPath: string): Pr
   const args = ['--model', cfg.piperVoice, '--config', `${cfg.piperVoice}.json`, '--output_file', outPath];
   // Piper's length_scale is a duration multiplier (higher = slower); our speed is the inverse.
   if (cfg.piperSpeed > 0 && cfg.piperSpeed !== 1) args.push('--length_scale', String(1 / cfg.piperSpeed));
+  // A short pause between sentences instead of Piper's default rush.
+  args.push('--sentence_silence', '0.3');
 
   return new Promise((resolve, reject) => {
     const proc = spawn(cfg.piperBinary, args);
@@ -79,7 +326,8 @@ async function piperSpeak(cfg: Config['tts'], text: string, outPath: string): Pr
   });
 }
 
-async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string): Promise<string> {
+async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string, pick: VoicePick, role?: string): Promise<string> {
+  const style = (role && OPENAI_STYLES[role]) || cfg.openaiInstructions;
   const res = await fetch(`${cfg.openaiBaseUrl.replace(/\/+$/, '')}/audio/speech`, {
     method: 'POST',
     headers: {
@@ -88,11 +336,12 @@ async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string): P
     },
     body: JSON.stringify({
       model: cfg.openaiModel,
-      voice: cfg.openaiVoice,
+      voice: pick.voice || cfg.openaiVoice,
       input: text,
       response_format: 'wav',
+      ...(pick.speed !== 1 ? { speed: pick.speed } : {}),
       // gpt-4o-mini-tts takes a speaking style; other servers don't need it.
-      ...(/^gpt-.*tts/.test(cfg.openaiModel) && cfg.openaiInstructions ? { instructions: cfg.openaiInstructions } : {}),
+      ...(/^gpt-.*tts/.test(cfg.openaiModel) && style ? { instructions: style } : {}),
     }),
     signal: AbortSignal.timeout(120_000),
   });
@@ -101,3 +350,5 @@ async function openaiSpeak(cfg: Config['tts'], text: string, outPath: string): P
   await writeFile(outPath, Buffer.from(await res.arrayBuffer()));
   return outPath;
 }
+
+export { SubwaveVoice };

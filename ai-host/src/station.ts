@@ -193,7 +193,9 @@ export class Station {
     try {
       let voice: string | null = null;
       try {
-        voice = await this.tts.speak(script.voiceover, voiceTmp);
+        // Voice per clip type: announcer for idents, trailer voice for promos, one per ad style.
+        const role = script.kind === 'commercial' ? script.format ?? 'commercial' : script.kind;
+        voice = await this.tts.speak(script.voiceover, voiceTmp, role);
       } catch (err) {
         // A clip with no voice is better than no clip.
         console.warn(`[tts] ${this.tts.label} failed, rendering without voice: ${(err as Error).message}`);
