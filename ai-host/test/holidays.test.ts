@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_HOLIDAYS, HolidayStore, dayIn, easter, holidayAt, holidayScore, type Holiday } from '../src/holidays.js';
+import { DEFAULT_HOLIDAYS, HolidayStore, activeFor, dayIn, daysIn, easter, orthodoxEaster, holidayAt, holidayScore } from '../src/holidays.js';
 import { templateVoiceover } from '../src/programmer/intros.js';
 import { templates } from '../src/scripts.js';
 import { loadConfig } from '../src/config.js';
@@ -15,6 +15,8 @@ import type { TunarrClient } from '../src/tunarr.js';
 const ymd = (t: number | null) => (t === null ? null : new Date(t).toLocaleDateString('en-CA'));
 const by = (id: string) => DEFAULT_HOLIDAYS.find((h) => h.id === id)!;
 const at = (s: string) => new Date(s).getTime();
+/** The list as a US, Christian pick sees it (the default). */
+const US = DEFAULT_HOLIDAYS.map((h) => ({ ...h, ...activeFor(h, { countries: ['US'], faiths: ['christian'] }) }));
 
 test('movable holidays land on the right dates', () => {
   assert.equal(ymd(dayIn(by('thanksgiving').rule, 2026)), '2026-11-26');
@@ -24,7 +26,7 @@ test('movable holidays land on the right dates', () => {
   assert.equal(ymd(dayIn(by('mlk-day').rule, 2027)), '2027-01-18');
   assert.equal(ymd(easter(2027)), '2027-03-28');
   assert.equal(ymd(easter(2028)), '2028-04-16');
-  assert.equal(ymd(dayIn({ type: 'easter', offset: -2 }, 2027)), '2027-03-26');
+  assert.equal(ymd(dayIn({ type: 'easter', offset: -2, calendar: 'western' }, 2027)), '2027-03-26');
   // Moon rules: Loy Krathong and Lunar New Year (published dates).
   assert.equal(ymd(dayIn(by('loy-krathong').rule, 2025)), '2025-11-05');
   assert.equal(ymd(dayIn(by('loy-krathong').rule, 2026)), '2026-11-24');
@@ -35,19 +37,19 @@ test('movable holidays land on the right dates', () => {
 });
 
 test('without gaps each holiday runs until the next begins; with gaps only in lead-ins', () => {
-  const r = holidayAt(DEFAULT_HOLIDAYS, at('2026-12-26T10:00'));
+  const r = holidayAt(US, at('2026-12-26T10:00'));
   assert.equal(r.current?.holiday.id, 'new-year');
   assert.equal(ymd(r.since), '2026-12-26');
   assert.equal(r.next?.holiday.id, 'mlk-day');
-  assert.equal(holidayAt(DEFAULT_HOLIDAYS, at('2026-11-01T00:30')).current?.holiday.id, 'veterans-day');
-  assert.equal(holidayAt(DEFAULT_HOLIDAYS, at('2026-11-01T00:30'), { gaps: true }).current, null);
-  assert.equal(holidayAt(DEFAULT_HOLIDAYS, at('2026-12-01T09:00'), { gaps: true }).current?.holiday.id, 'christmas');
-  const day = holidayAt(DEFAULT_HOLIDAYS, at('2026-12-25T20:00'));
+  assert.equal(holidayAt(US, at('2026-11-01T00:30')).current?.holiday.id, 'veterans-day');
+  assert.equal(holidayAt(US, at('2026-11-01T00:30'), { gaps: true }).current, null);
+  assert.equal(holidayAt(US, at('2026-12-01T09:00'), { gaps: true }).current?.holiday.id, 'christmas');
+  const day = holidayAt(US, at('2026-12-25T20:00'));
   assert.deepEqual(day.today.map((o) => o.holiday.id), ['christmas']);
   // Skipping moves on to the one after.
-  assert.equal(holidayAt(DEFAULT_HOLIDAYS, at('2026-12-20'), { skip: new Set(['christmas']) }).current?.holiday.id, 'new-year');
+  assert.equal(holidayAt(US, at('2026-12-20'), { skip: new Set(['christmas']) }).current?.holiday.id, 'new-year');
   // Switched-off holidays never play.
-  const off = DEFAULT_HOLIDAYS.map((h) => (h.id === 'christmas' ? { ...h, enabled: false } : h));
+  const off = US.map((h) => (h.id === 'christmas' ? { ...h, enabled: false } : h));
   assert.equal(holidayAt(off, at('2026-12-20')).current?.holiday.id, 'new-year');
 });
 
@@ -107,4 +109,72 @@ test('on a holiday the station makes a few greeting IDs that expire when it ends
   assert.equal(ymd((greet[0] as any).holiday.end), '2026-12-26');
   const plain = await station.plan(at('2026-12-20T09:00'), result);
   assert.equal(plain.filter((j: any) => j.holiday).length, 0);
+});
+
+test('religious calendars: Hebrew, Islamic, Orthodox, Hindu and lunar dates', () => {
+  const d = (id: string, y: number) => {
+    const h = by(id);
+    return daysIn(h.rule, y).map((t) => ymd(t + h.shift * 86_400_000));
+  };
+  // Published first days (the evening before, for Jewish holidays).
+  assert.deepEqual(d('hanukkah', 2026), ['2026-12-05']);
+  assert.deepEqual(d('hanukkah', 2027), ['2027-12-25']);
+  assert.deepEqual(d('passover', 2027), ['2027-04-22']);
+  assert.deepEqual(d('rosh-hashanah', 2026), ['2026-09-12']);
+  assert.deepEqual(d('yom-kippur', 2027), ['2027-10-11']);
+  assert.deepEqual(d('purim', 2025), ['2025-03-14']);
+  assert.deepEqual(d('purim', 2027), ['2027-03-23'], 'Adar II in a leap year');
+  // Islamic, arithmetic calendar (within a day of the announced dates).
+  assert.deepEqual(d('ramadan', 2026), ['2026-02-18']);
+  assert.deepEqual(d('eid-al-fitr', 2026), ['2026-03-20']);
+  assert.deepEqual(d('eid-al-adha', 2026), ['2026-05-27']);
+  assert.equal(ymd(orthodoxEaster(2026)), '2026-04-12');
+  assert.equal(ymd(orthodoxEaster(2027)), '2027-05-02');
+  assert.deepEqual(d('diwali', 2027), ['2027-10-29']);
+  assert.deepEqual(d('holi', 2025), ['2025-03-14']);
+  assert.deepEqual(d('mid-autumn', 2025), ['2025-10-06']);
+  assert.deepEqual(d('mid-autumn', 2026), ['2026-09-25']);
+  assert.deepEqual(d('victoria-day', 2026), ['2026-05-18']);
+  assert.deepEqual(d('oktoberfest', 2026), ['2026-09-19']);
+  // An Islamic date can fall twice in one Gregorian year (2033).
+  assert.equal(daysIn({ type: 'hijri', month: 10, day: 1 }, 2033).length, 2);
+});
+
+test('countries and religions decide which holidays are on; hand switches win', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hol-picks-'));
+  const store = new HolidayStore(path.join(dir, 'holidays.json'));
+  await store.load();
+  const on = () => new Set(store.all().filter((h) => h.enabled).map((h) => h.id));
+  // Default: United States, Christian.
+  assert.ok(on().has('thanksgiving') && on().has('christmas') && on().has('new-year'));
+  assert.ok(!on().has('songkran') && !on().has('hanukkah') && !on().has('diwali'));
+  await store.setPicks({ countries: ['TH', 'XX'], faiths: ['jewish', 'buddhist'] });
+  assert.deepEqual(store.picks, { countries: ['TH'], faiths: ['jewish', 'buddhist'] }, 'unknown codes dropped');
+  assert.ok(on().has('songkran') && on().has('loy-krathong') && on().has('hanukkah') && on().has('vesak'));
+  assert.ok(!on().has('thanksgiving') && !on().has('christmas'));
+  assert.equal(store.all().find((h) => h.id === 'songkran')!.why, 'Thailand');
+  // A hand switch beats the picks, both ways.
+  await store.put({ ...by('christmas'), enabled: true });
+  await store.put({ ...by('purim'), enabled: false });
+  assert.ok(on().has('christmas') && !on().has('purim'));
+  const again = new HolidayStore(path.join(dir, 'holidays.json'));
+  await again.load();
+  assert.deepEqual(again.picks.countries, ['TH']);
+  assert.equal(again.all().find((h) => h.id === 'christmas')!.why, 'switched on by you');
+});
+
+test('a holidays.json from before countries and religions keeps working', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'hol-old-'));
+  const { writeFile } = await import('node:fs/promises');
+  const old = { ...by('christmas'), enabled: true, leadDays: 10 } as Record<string, unknown>;
+  delete old.countries;
+  delete old.faiths;
+  await writeFile(path.join(dir, 'holidays.json'), JSON.stringify({ holidays: [old, { ...by('songkran'), enabled: false }] }));
+  const store = new HolidayStore(path.join(dir, 'holidays.json'));
+  await store.load();
+  const xmas = store.all().find((h) => h.id === 'christmas')!;
+  assert.equal(xmas.leadDays, 10, 'the edit is kept');
+  assert.equal(xmas.why, 'United States', 'the old automatic "on" now follows the picks');
+  assert.ok(xmas.countries.includes('US'));
+  assert.equal(store.all().find((h) => h.id === 'songkran')!.why, 'switched off by you');
 });

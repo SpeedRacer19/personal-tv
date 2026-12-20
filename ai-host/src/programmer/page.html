@@ -21,8 +21,9 @@
   <h2 class="section-title" style="margin-top:36px">Holidays</h2>
   <p class="holiday-now" id="holidayNow" style="margin:0 0 8px"></p>
   <p class="hint lead">Holiday channels play whichever holiday is current, then move straight on to the next one when it ends. Titles match a holiday by its labels or collections (for example Kometa's "Christmas" collection), genres, and words in the title or summary; with an AI key set, the AI picks the ones that truly fit. On a holiday's own day the host greets viewers in the intros, and a few station IDs carry the greeting on every channel.</p>
+  <div class="card" id="holidayPicks" style="padding:14px 16px;margin-bottom:12px"></div>
   <div id="holidays"></div>
-  <div style="margin-top:4px"><button id="addHoliday">Add a holiday</button></div>
+  <div class="actions" style="margin-top:4px"><button id="showAllHolidays"></button><button id="addHoliday">Add a holiday</button></div>
 </main>
 </div>
 <!--UI:NAV-SCRIPT-->
@@ -53,12 +54,25 @@ const ORDER_LABEL = { flow: 'Flow (each pick leads into the next)', release: 'Re
 // Dates in the station's time zone (holidays start at its midnight).
 const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: data?.timezone || undefined });
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const HEBREW_MONTHS = ['Nisan', 'Iyar', 'Sivan', 'Tammuz', 'Av', 'Elul', 'Tishrei', 'Cheshvan', 'Kislev', 'Tevet', 'Shevat', 'Adar'];
+const HIJRI_MONTHS = ['Muharram', 'Safar', "Rabi' al-Awwal", "Rabi' al-Thani", 'Jumada al-Awwal', 'Jumada al-Thani', 'Rajab', "Sha'ban", 'Ramadan', 'Shawwal', "Dhu al-Qi'dah", 'Dhu al-Hijjah'];
+let showAllHolidays = false;
 const NTH = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', 5: '5th', '-1': 'Last' };
 function ruleText(r) {
   if (r.type === 'fixed') return `${MONTHS[r.month - 1]} ${r.day}`;
   if (r.type === 'nth') return `${NTH[r.n]} ${DAYS[r.weekday]} of ${MONTHS[r.month - 1]}`;
-  if (r.type === 'easter') return r.offset ? `${Math.abs(r.offset)} days ${r.offset < 0 ? 'before' : 'after'} Easter` : 'Easter Sunday';
-  if (r.type === 'moon') return `First ${r.phase} moon from ${MONTHS[Number(r.from.slice(0, 2)) - 1]} ${Number(r.from.slice(3))} (about a day accurate)`;
+  if (r.type === 'onOrBefore') return `${DAYS[r.weekday]} on or before ${MONTHS[r.month - 1]} ${r.day}`;
+  if (r.type === 'easter') {
+    const e = r.calendar === 'orthodox' ? 'Orthodox Easter' : 'Easter';
+    return r.offset ? `${Math.abs(r.offset)} days ${r.offset < 0 ? 'before' : 'after'} ${e}` : `${e} Sunday`;
+  }
+  if (r.type === 'moon') {
+    const when = { after: 'First', before: 'Last', nearest: 'Nearest' }[r.mode || 'after'];
+    const rel = { after: 'on or after', before: 'on or before', nearest: 'to' }[r.mode || 'after'];
+    return `${when} ${r.phase} moon ${rel} ${MONTHS[Number(r.from.slice(0, 2)) - 1]} ${Number(r.from.slice(3))} (about a day accurate)`;
+  }
+  if (r.type === 'hebrew') return `${r.day} ${HEBREW_MONTHS[r.month - 1]} (Hebrew calendar)`;
+  if (r.type === 'hijri') return `${r.day} ${HIJRI_MONTHS[r.month - 1]} (Islamic calendar, ±1 day)`;
   return `On ${r.dates.join(', ')}`;
 }
 function holidayLine(h) {
@@ -374,16 +388,62 @@ function renderHolidays() {
   const today = H.today.length ? ` Today is ${H.today.join(' and ')}.` : '';
   const next = H.next ? ` After that: ${H.next.name} (${fmtDate(H.next.day)}).` : '';
   $('#holidayNow').textContent = now + today + next;
-  const sorted = [...H.list].sort((a, b) => (b.enabled - a.enabled) || ((a.nextDay ?? 9e15) - (b.nextDay ?? 9e15)));
+  renderPicks();
+  const on = H.list.filter((h) => h.enabled);
+  const shown = showAllHolidays ? H.list : on;
+  const sorted = [...shown].sort((a, b) => (b.enabled - a.enabled) || ((a.nextDay ?? 9e15) - (b.nextDay ?? 9e15)));
   $('#holidays').replaceChildren(...sorted.map((h) => holidayCard(h)));
+  $('#showAllHolidays').textContent = showAllHolidays ? `Show only the ${on.length} switched on` : `Show all ${H.list.length} holidays (${H.list.length - on.length} off)`;
+}
+
+/** Country and religion checkboxes: holidays of the ones ticked are on. */
+function renderPicks() {
+  const H = data.holidays;
+  const status = el('span', { class: 'status' });
+  const group = (title, dict, key) =>
+    el('div', { style: 'margin-top:10px' },
+      el('label', { text: title }),
+      el('div', { style: 'display:flex;flex-wrap:wrap;gap:6px 16px' },
+        ...Object.entries(dict).map(([code, name]) => {
+          const box = el('input', { type: 'checkbox', checked: H.picks[key].includes(code), value: code, 'data-key': key });
+          box.addEventListener('change', savePicks);
+          return el('label', { class: 'check', style: 'margin:0' }, box, name);
+        })));
+  async function savePicks() {
+    const boxes = [...$('#holidayPicks').querySelectorAll('input[type=checkbox]')];
+    const picks = { countries: [], faiths: [] };
+    for (const b of boxes) if (b.checked) picks[b.dataset.key].push(b.value);
+    status.className = 'status';
+    status.textContent = 'Saving…';
+    try {
+      await api('PUT', '/api/programmer/holiday-picks', picks);
+      const d = await api('GET', '/api/programmer');
+      data.holidays = d.holidays;
+      renderHolidays();
+    } catch (e) { status.className = 'status bad'; status.textContent = e.message; }
+  }
+  $('#holidayPicks').replaceChildren(
+    el('div', { class: 'hint', text: 'Holidays of the countries and religions you tick are switched on. Any holiday can still be switched on or off by hand below.' }),
+    group('Countries', H.countries, 'countries'),
+    group('Religions and traditions', H.faiths, 'faiths'),
+    status);
 }
 
 function holidayCard(h, open = false) {
   const r = h.rule;
+  const H = data.holidays;
+  const follow = h.why && !h.why.startsWith('switched') ? ` (now on: ${h.why})` : ' (now off)';
   const f = {
-    enabled: el('input', { type: 'checkbox', checked: h.enabled }),
+    enabled: select(['follow', 'on', 'off'], h.override === true ? 'on' : h.override === false ? 'off' : 'follow', { follow: `Follow my countries and religions${h.override == null ? follow : ''}`, on: 'Always on', off: 'Always off' }),
     name: el('input', { value: h.name }),
-    type: select(['fixed', 'nth', 'easter', 'moon', 'dates'], r.type, { fixed: 'Same date every year', nth: 'Nth weekday of a month', easter: 'Relative to Easter', moon: 'Moon phase', dates: 'List of dates' }),
+    type: select(['fixed', 'nth', 'onOrBefore', 'easter', 'moon', 'hebrew', 'hijri', 'dates'], r.type, { fixed: 'Same date every year', nth: 'Nth weekday of a month', onOrBefore: 'Weekday on or before a date', easter: 'Relative to Easter', moon: 'Moon phase', hebrew: 'Hebrew calendar date', hijri: 'Islamic calendar date', dates: 'List of dates' }),
+    calendar: select(['western', 'orthodox'], r.calendar ?? 'western', { western: 'Western Easter', orthodox: 'Orthodox Easter' }),
+    mode: select(['after', 'before', 'nearest'], r.mode ?? 'after', { after: 'First on or after', before: 'Last on or before', nearest: 'Nearest to' }),
+    hMonth: select([...Array(12).keys()].map((i) => i + 1), r.type === 'hebrew' ? r.month : 9, Object.fromEntries(HEBREW_MONTHS.map((m, i) => [i + 1, m]))),
+    iMonth: select([...Array(12).keys()].map((i) => i + 1), r.type === 'hijri' ? r.month : 9, Object.fromEntries(HIJRI_MONTHS.map((m, i) => [i + 1, m]))),
+    shift: el('input', { type: 'number', min: -30, max: 30, value: h.shift ?? 0 }),
+    countries: el('input', { value: (h.countries ?? []).join(', '), placeholder: 'e.g. US, CA' }),
+    faiths: el('input', { value: (h.faiths ?? []).join(', '), placeholder: 'e.g. christian' }),
     month: select([...Array(12).keys()].map((i) => i + 1), r.month ?? 1, Object.fromEntries(MONTHS.map((m, i) => [i + 1, m]))),
     day: el('input', { type: 'number', min: 1, max: 31, value: r.day ?? 1 }),
     n: select([1, 2, 3, 4, 5, -1], r.n ?? 1, NTH),
@@ -403,8 +463,11 @@ function holidayCard(h, open = false) {
   const ruleFields = {
     fixed: () => [field('Month', f.month), field('Day', f.day)],
     nth: () => [field('Which', f.n), field('Weekday', f.weekday), field('Month', f.month)],
-    easter: () => [field('Days from Easter Sunday', f.offset, '-2 = Good Friday, 0 = Easter Sunday')],
-    moon: () => [field('Phase', f.phase), field('On or after (MM-DD)', f.from)],
+    onOrBefore: () => [field('Weekday', f.weekday), field('On or before: month', f.month), field('Day', f.day)],
+    easter: () => [field('Calendar', f.calendar), field('Days from Easter Sunday', f.offset, '-2 = Good Friday, 0 = Easter Sunday')],
+    moon: () => [field('Phase', f.phase), field('Which', f.mode), field('Date (MM-DD)', f.from)],
+    hebrew: () => [field('Hebrew month', f.hMonth, 'Adar means Adar II in leap years.'), field('Day', f.day)],
+    hijri: () => [field('Islamic month', f.iMonth), field('Day', f.day, 'Arithmetic calendar: use the shift below if your local date differs.')],
     dates: () => [field('Dates (YYYY-MM-DD, comma list)', f.dates)],
   };
   const ruleBox = el('div', { class: 'grid', style: 'grid-column:1/-1;margin-top:0' });
@@ -416,11 +479,17 @@ function holidayCard(h, open = false) {
     const rule =
       t === 'fixed' ? { type: t, month: Number(f.month.value), day: Number(f.day.value) }
       : t === 'nth' ? { type: t, month: Number(f.month.value), weekday: Number(f.weekday.value), n: Number(f.n.value) }
-      : t === 'easter' ? { type: t, offset: Number(f.offset.value || 0) }
-      : t === 'moon' ? { type: t, phase: f.phase.value, from: f.from.value.trim() }
+      : t === 'onOrBefore' ? { type: t, month: Number(f.month.value), day: Number(f.day.value), weekday: Number(f.weekday.value) }
+      : t === 'easter' ? { type: t, offset: Number(f.offset.value || 0), calendar: f.calendar.value }
+      : t === 'moon' ? { type: t, phase: f.phase.value, from: f.from.value.trim(), mode: f.mode.value }
+      : t === 'hebrew' ? { type: t, month: Number(f.hMonth.value), day: Number(f.day.value) }
+      : t === 'hijri' ? { type: t, month: Number(f.iMonth.value), day: Number(f.day.value) }
       : { type: t, dates: list(f.dates.value) };
     return {
-      name: f.name.value.trim(), enabled: f.enabled.checked, rule,
+      name: f.name.value.trim(), rule,
+      ...(f.enabled.value === 'follow' ? {} : { enabled: f.enabled.value === 'on' }),
+      countries: list(f.countries.value).map((c) => (c === '*' ? c : c.toUpperCase())), faiths: list(f.faiths.value).map((x) => x.toLowerCase()),
+      shift: Number(f.shift.value || 0),
       days: Number(f.days.value || 1), leadDays: Number(f.leadDays.value || 0),
       greeting: f.greeting.value.trim(), mood: f.mood.value.trim(),
       labels: list(f.labels.value), genres: list(f.genres.value), keywords: list(f.keywords.value),
@@ -439,6 +508,7 @@ function holidayCard(h, open = false) {
       status.textContent = 'Saved. Holiday channels pick this up at their next check.';
       const d = await api('GET', '/api/programmer');
       data.holidays = d.holidays;
+      renderPicks();
     } catch (e) { status.className = 'status bad'; status.textContent = e.message; }
   });
   reset.addEventListener('click', async () => {
@@ -450,18 +520,23 @@ function holidayCard(h, open = false) {
       renderHolidays();
     } catch (e) { status.className = 'status bad'; status.textContent = e.message; }
   });
-  const pill = el('span', { class: 'pill' + (h.enabled ? ' on' : '') }, el('span', { class: 'dot' + (h.enabled ? ' on' : '') }), h.enabled ? 'On' : 'Off');
+  const pill = el('span', { class: 'pill' + (h.enabled ? ' on' : ''), title: h.why || '' }, el('span', { class: 'dot' + (h.enabled ? ' on' : '') }), h.enabled ? (h.why && h.why !== 'switched on by you' ? `On · ${h.why}` : 'On') : 'Off');
+  const cs = (h.countries ?? []).map((c) => (c === '*' ? 'Everywhere' : H.countries[c] || c));
+  const tags = [...(cs.length > 3 ? [`${cs.length} countries`] : cs), ...(h.faiths ?? []).map((x) => H.faiths[x] || x)];
   const card = el('details', { class: 'ch card' + (h.enabled ? '' : ' tone-idle'), open },
     el('summary', {},
       el('span', { class: 'name', text: h.name || 'New holiday' }), pill,
-      el('span', { class: 'moodline', text: `${h.nextDay ? fmtDate(h.nextDay) + ' · ' : ''}${ruleText(r)}${h.days > 1 ? ` · ${h.days} days` : ''}` }),
+      el('span', { class: 'moodline', text: `${h.nextDay ? fmtDate(h.nextDay) + ' · ' : ''}${ruleText(r)}${h.days > 1 ? ` · ${h.days} days` : ''}${tags.length ? ' · ' + tags.join(', ') : ''}` }),
       svg('chevron', 'i sm chev')),
     el('div', { class: 'body' },
       el('div', { class: 'grid' },
-        el('label', { class: 'check', style: 'align-self:end' }, f.enabled, 'Switched on'),
+        field('On or off', f.enabled),
         field('Name', f.name),
         field('Date rule', f.type),
         ruleBox,
+        field('Move the date by (days)', f.shift, 'If your community keeps it a day earlier or later.'),
+        field('Countries', f.countries, `Codes: ${Object.keys(H.countries).join(', ')}, or * for everywhere.`),
+        field('Religions and traditions', f.faiths, `Any of: ${Object.keys(H.faiths).join(', ')}.`),
         field('Lasts (days)', f.days),
         field('Lead-in days', f.leadDays, 'Only for channels set to rest between holidays.'),
         field('Greeting', f.greeting, 'Said by the host on the day itself.'),
@@ -473,8 +548,12 @@ function holidayCard(h, open = false) {
   return card;
 }
 
+$('#showAllHolidays').addEventListener('click', () => {
+  showAllHolidays = !showAllHolidays;
+  renderHolidays();
+});
 $('#addHoliday').addEventListener('click', () => {
-  const blank = { id: '', name: '', enabled: true, rule: { type: 'fixed', month: 1, day: 1 }, days: 1, leadDays: 3, greeting: '', mood: '', labels: [], genres: [], keywords: [], builtIn: false, nextDay: null };
+  const blank = { id: '', name: '', enabled: true, override: true, why: 'switched on by you', rule: { type: 'fixed', month: 1, day: 1 }, days: 1, leadDays: 3, shift: 0, countries: [], faiths: [], greeting: '', mood: '', labels: [], genres: [], keywords: [], builtIn: false, nextDay: null };
   $('#holidays').prepend(holidayCard(blank, true));
 });
 

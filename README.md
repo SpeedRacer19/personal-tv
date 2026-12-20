@@ -156,14 +156,18 @@ What it does in Tunarr: it reads the movies and shows Tunarr already imported fr
 
 ### Holiday channel
 
-Tick **Holiday channel** on a channel and it plays whatever holiday is current, then moves straight on to the next one when it ends: Halloween, then Veterans Day, Thanksgiving, Christmas, New Year's, and so on. The holiday list is at the bottom of the page. It comes with the US holidays (with movable dates such as Thanksgiving, Memorial Day, Labor Day and Easter worked out each year) plus Halloween, Valentine's and St. Patrick's Day. Songkran, Loy Krathong and Lunar New Year are listed but switched off. Each holiday can be switched on or off and edited, and you can add your own with a fixed date, an nth weekday, an offset from Easter, a moon phase or a list of dates. Dates follow the station's time zone (`TZ`).
+Tick **Holiday channel** on a channel and it plays whatever holiday is current, then moves straight on to the next one when it ends: Halloween, then Veterans Day, Thanksgiving, Christmas, New Year's, and so on. The holiday list is at the bottom of the page.
+
+**Whose holidays.** Above the list, tick the **countries** and **religions or traditions** whose holidays you want, in any combination (say United States + Thailand + Jewish). Holidays of everything ticked are switched on; the default is United States and Christian. The built-in list has about 80 holidays across 19 countries (US, Canada, Mexico, Brazil, UK, Ireland, France, Germany, Italy, Spain, Australia, New Zealand, India, China, Japan, South Korea, Philippines, Thailand, Vietnam) and Christian, Orthodox, Jewish, Muslim, Hindu, Buddhist, Sikh and Pagan holidays. Any holiday can still be set to *Always on* or *Always off* by hand, edited, or added.
+
+**Dates.** Fixed dates, nth weekdays (Thanksgiving), a weekday on or before a date (Victoria Day), Western or Orthodox Easter offsets, the Hebrew calendar (Hanukkah, Passover, Rosh Hashanah; exact), the Islamic calendar (Ramadan, the Eids; arithmetic calendar, so within a day or two of the local moon sighting), moon phases (Diwali, Holi, Lunar New Year, Mid-Autumn, Loy Krathong; about a day), or a list of dates. Each holiday has **Move the date by** for communities that keep it a day earlier or later. Dates follow the station's time zone (`TZ`).
 
 - **Which titles fit.** A title matches a holiday through its Plex/Jellyfin **labels or collections** (strongest, for example Kometa's "Christmas" collection), its genres (War for Veterans Day, Horror for Halloween), and words in its title or summary. With an LLM, the model picks the titles that truly fit from those matches. The channel's own rules still apply, so a kids holiday channel with a G limit stays G.
 - **Thin holidays are skipped.** A holiday with fewer matching titles than the channel's minimum (3 by default) is skipped, and the channel plays the next one instead. The page says which holiday is playing, how many titles match, what comes next, and what was skipped.
 - **Switching over.** The channel rebuilds within a few minutes of a holiday changing, whatever its rebuild schedule.
 - **Rest between holidays (optional, off by default).** Holidays then play only in their lead-in window (Christmas from December 1, Halloween from October 1, 3 days for most), and the channel's mood plays in between.
 - **Greetings.** On a holiday's own day the host opens each intro with its greeting (*"Happy Veterans Day from Jaeger Picture Show!"*), and the station makes a few extra station IDs with the greeting for every channel (`HOLIDAY_STATION_IDS`, 2 by default, 0 = off). They're deleted when the day ends.
-- The list is saved in `holidays.json` in the clips folder.
+- The list, your edits and your country and religion picks are saved in `holidays.json` in the clips folder.
 
 ## Channel logos
 
