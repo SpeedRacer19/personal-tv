@@ -9,9 +9,13 @@ import type { Llm } from './llm.js';
 import type { Tts } from './tts.js';
 import { ScriptWriter, type CardScript, type ClipKind } from './scripts.js';
 import { renderClip } from './render.js';
+import { makeBed } from './music.js';
 import { ClipStore, slug } from './store.js';
-import { promoCandidates, type PromoCandidate } from './promos.js';
-import { TunarrClient } from './tunarr.js';
+import { describeAirTime, promoCandidates, type PromoCandidate } from './promos.js';
+import { TunarrClient, type GuideChannel } from './tunarr.js';
+
+/** An upcoming programme, for station-ID tickers and backdrops. */
+type Upcoming = { title: string; start: number; channelNumber: number; programId?: string };
 
 export type PassResult = {
   startedAt: string;
@@ -28,6 +32,7 @@ export class Station {
   readonly writer: ScriptWriter;
   readonly tunarr: TunarrClient;
   lastPass: PassResult | null = null;
+  private upcoming: Upcoming[] = [];
   private running: Promise<PassResult> | null = null;
 
   constructor(
@@ -104,22 +109,26 @@ export class Station {
 
     let subjects: PromoCandidate[] = [];
     const promoRoom = Math.max(0, caps.promo - this.store.ofKind('promo').length);
-    if (promoRoom > 0 && this.cfg.tunarr.sync) {
+    this.upcoming = [];
+    if (this.cfg.tunarr.sync && (promoRoom > 0 || want['station-id'] > 0)) {
       try {
         const s = this.cfg.schedule;
         const channels = await this.tunarr.guide(new Date(now), new Date(now + s.promoLookaheadHours * 3_600_000));
-        subjects = promoCandidates(channels, {
-          now,
-          // A promo is generated now and may air any time until its show starts,
-          // so only programmes at least one generation interval away qualify.
-          minLeadMs: Math.max(60, s.intervalMinutes) * 60_000,
-          maxLeadMs: s.promoLookaheadHours * 3_600_000,
-          timeZone: this.cfg.station.timezone,
-          locale: this.cfg.station.locale,
-          onlyChannels: this.cfg.tunarr.promoChannels,
-        })
-          .filter((c) => !this.store.hasPromo(c.key))
-          .slice(0, promoRoom);
+        this.upcoming = upcomingTitles(channels, now);
+        if (promoRoom > 0) {
+          subjects = promoCandidates(channels, {
+            now,
+            // A promo is generated now and may air any time until its show starts,
+            // so only programmes at least one generation interval away qualify.
+            minLeadMs: Math.max(60, s.intervalMinutes) * 60_000,
+            maxLeadMs: s.promoLookaheadHours * 3_600_000,
+            timeZone: this.cfg.station.timezone,
+            locale: this.cfg.station.locale,
+            onlyChannels: this.cfg.tunarr.promoChannels,
+          })
+            .filter((c) => !this.store.hasPromo(c.key))
+            .slice(0, promoRoom);
+        }
       } catch (err) {
         result.failures.push(`guide: ${(err as Error).message}`);
       }
@@ -137,15 +146,50 @@ export class Station {
     return jobs;
   }
 
-  async make(job: Job): Promise<{ kind: ClipKind; file: string; seconds: number }> {
-    let script: CardScript;
-    if (job.kind === 'station-id') script = await this.writer.stationId();
-    else if (job.kind === 'commercial') script = await this.writer.commercial(this.store.recentBrands());
-    else script = await this.writer.promo(job.subject);
+  /** Ticker lines for a station ID: the next few titles, not ones already playing. */
+  private upNext(now = Date.now()): { lines: string[]; pick?: Upcoming } {
+    // Station IDs can air any time in the next hour or so, so tease what starts
+    // later than that, and say when, so the line stays true.
+    const later = this.upcoming.filter((u) => u.start - now >= 60 * 60_000).slice(0, 4);
+    const lines = later.map(
+      (u) => `${u.title} · ${describeAirTime(u.start, now, this.cfg.station.timezone, this.cfg.station.locale)} · CH ${u.channelNumber}`,
+    );
+    const withArt = this.upcoming.filter((u) => u.programId);
+    const pick = withArt.length ? withArt[Math.floor(Math.random() * withArt.length)] : undefined;
+    return { lines, pick };
+  }
 
+  async make(job: Job): Promise<{ kind: ClipKind; file: string; seconds: number }> {
     const id = crypto.randomBytes(4).toString('hex');
     const voiceTmp = path.join(this.store.tmpDir, `${id}.wav`);
     const videoTmp = path.join(this.store.tmpDir, `${id}.mp4`);
+    const bedTmp = path.join(this.store.tmpDir, `${id}-bed.wav`);
+    const backTmp = path.join(this.store.tmpDir, `${id}-back.img`);
+    const posterTmp = path.join(this.store.tmpDir, `${id}-poster.img`);
+    const art = this.cfg.clips.artwork && this.cfg.tunarr.sync;
+
+    let script: CardScript;
+    let backdrop: string | null = null;
+    let poster: string | null = null;
+    if (job.kind === 'station-id') {
+      const { lines, pick } = this.upNext();
+      script = await this.writer.stationId(lines.map((l) => l.split(' · ')[0]!));
+      if (lines.length) script.ticker = lines;
+      if (art && pick?.programId) {
+        backdrop = await this.tunarr.artwork(pick.programId, 'fanart', ['landscape', 'thumbnail'], backTmp);
+      }
+    } else if (job.kind === 'commercial') {
+      script = await this.writer.commercial(this.store.recentBrands());
+    } else {
+      script = await this.writer.promo(job.subject);
+      if (art && job.subject.programId) {
+        [backdrop, poster] = await Promise.all([
+          this.tunarr.artwork(job.subject.programId, 'fanart', ['landscape'], backTmp),
+          this.tunarr.artwork(job.subject.programId, 'poster', ['thumbnail'], posterTmp),
+        ]);
+      }
+    }
+
     try {
       let voice: string | null = null;
       try {
@@ -154,10 +198,21 @@ export class Station {
         // A clip with no voice is better than no clip.
         console.warn(`[tts] ${this.tts.label} failed, rendering without voice: ${(err as Error).message}`);
       }
+      // The bed runs the whole clip; render.ts trims it to the final length.
+      let bed: string | null = null;
+      try {
+        await makeBed(script.kind, 32, bedTmp, this.cfg.clips.musicDir);
+        bed = bedTmp;
+      } catch (err) {
+        console.warn(`[music] no bed for this clip: ${(err as Error).message.slice(0, 200)}`);
+      }
       const { seconds } = await renderClip(this.cfg.clips, {
         script,
         stationName: this.cfg.station.name,
         voicePath: voice,
+        bedPath: bed,
+        backdropPath: backdrop,
+        posterPath: poster,
         outPath: videoTmp,
       });
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
@@ -173,8 +228,7 @@ export class Station {
       });
       return { kind: job.kind, file: rec.file, seconds };
     } finally {
-      await unlink(voiceTmp).catch(() => undefined);
-      await unlink(videoTmp).catch(() => undefined);
+      for (const f of [voiceTmp, videoTmp, bedTmp, backTmp, posterTmp]) await unlink(f).catch(() => undefined);
     }
   }
 
@@ -200,4 +254,22 @@ export class Station {
     console.log(`[tunarr] filler lists synced: ${JSON.stringify(counts)}`);
     return counts;
   }
+}
+
+/** Distinct upcoming content titles across channels, soonest first. */
+export function upcomingTitles(channels: GuideChannel[], now: number): Upcoming[] {
+  const out: Upcoming[] = [];
+  const seen = new Set<string>();
+  for (const ch of channels) {
+    for (const p of ch.programs) {
+      if (p.type !== 'content' || p.stop <= now) continue;
+      const kind = p.program?.type;
+      if (kind !== 'movie' && kind !== 'episode') continue;
+      const title = (kind === 'episode' ? p.program?.show?.title : undefined) || p.program?.title || p.title;
+      if (!title || seen.has(title)) continue;
+      seen.add(title);
+      out.push({ title, start: p.start, channelNumber: ch.number, programId: p.id });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
 }

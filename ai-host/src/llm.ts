@@ -17,7 +17,8 @@ export type Llm = {
 
 const DEFAULT_MODELS: Record<string, string> = {
   ollama: 'llama3.2',
-  openai: 'gpt-5-mini',
+  // gpt-5-mini was shut down on 2026-12-11; OpenAI names this as its replacement.
+  openai: 'gpt-6.1-terra',
   anthropic: 'claude-haiku-5-5',
 };
 
@@ -63,6 +64,7 @@ export function createLlm(cfg: Config['llm']): Llm {
     return { label: 'templates only', write: async () => null };
   }
   const label = `${cfg.provider}:${cfg.model || DEFAULT_MODELS[cfg.provider]}`;
+  let hinted = false;
   return {
     label,
     async write(system, prompt, opts) {
@@ -75,11 +77,28 @@ export function createLlm(cfg: Config['llm']): Llm {
         });
         return stripThinking(text);
       } catch (err) {
-        console.warn(`[llm] ${label} failed: ${(err as Error).message}`);
+        const msg = (err as Error).message;
+        console.warn(`[llm] ${label} failed: ${msg}`);
+        const hint = retiredModelHint(msg, 'LLM_MODEL', DEFAULT_MODELS[cfg.provider]);
+        if (hint && !hinted) {
+          hinted = true;
+          console.warn(hint);
+        }
         return null;
       }
     },
   };
+}
+
+/** A clear next step when a provider says the model is retired or unknown. */
+export function retiredModelHint(message: string, setting: string, fallback?: string): string | null {
+  if (!/deprecat|retired|shut ?down|no longer (available|supported)|model_not_found|does not exist|unknown model/i.test(message)) return null;
+  return (
+    `[hint] The provider says this model is retired or unknown. Set ${setting} to a current model` +
+    (fallback ? `, or leave it blank to use the default (${fallback})` : '') +
+    '. OpenAI lists retired models and their replacements at https://developers.openai.com/api/docs/deprecations. ' +
+    'Until then clips use the built-in templates and voice.'
+  );
 }
 
 // Reasoning models sometimes leave <think> blocks in plain text output.

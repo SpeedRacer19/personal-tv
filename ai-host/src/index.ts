@@ -5,8 +5,10 @@
 //   GET  /status    settings summary, clip counts, last pass
 //   POST /generate  run a pass now
 // `--once` runs a single pass and exits (handy for testing).
+// GET /clips is a preview gallery of the clips (see gallery.ts).
 
 import http from 'node:http';
+import { handleGallery } from './gallery.js';
 import { loadConfig } from './config.js';
 import { createLlm } from './llm.js';
 import { createTts } from './tts.js';
@@ -63,6 +65,13 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body, null, 2));
   };
+  if (req.url?.startsWith('/clips')) {
+    handleGallery(req, res, station.store, cfg.clips.dir, cfg.station.name, cfg.station.timezone).then(
+      (handled) => handled || send(404, { error: 'not found' }),
+      (err) => send(500, { error: (err as Error).message }),
+    );
+    return;
+  }
   if (req.method === 'GET' && req.url === '/health') return send(200, { ok: true });
   if (req.method === 'GET' && req.url === '/status') return send(200, status());
   if (req.method === 'POST' && req.url === '/generate') {

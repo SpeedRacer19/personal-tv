@@ -5,7 +5,7 @@
 import type { PromoSubject } from './scripts.js';
 import type { GuideChannel } from './tunarr.js';
 
-export type PromoCandidate = PromoSubject & { key: string; start: number };
+export type PromoCandidate = PromoSubject & { key: string; start: number; programId?: string };
 
 const MIN_PROGRAM_MS = 15 * 60_000;
 
@@ -36,6 +36,8 @@ export function promoCandidates(
         channelName: ch.name,
         channelNumber: ch.number,
         summary: kind === 'movie' ? p.program?.summary ?? undefined : undefined,
+        year: kind === 'movie' && p.program?.year ? p.program.year : undefined,
+        programId: p.id,
       });
     }
     if (list.length) perChannel.push(list.sort((a, b) => a.start - b.start));
