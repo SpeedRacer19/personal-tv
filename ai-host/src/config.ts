@@ -103,6 +103,20 @@ export function loadConfig() {
         .map((s) => Number(s.trim()))
         .filter((n) => Number.isFinite(n) && n > 0),
     },
+    programmer: {
+      // Master switch. Channels are only touched once switched on in the web page.
+      enabled: bool('PROGRAMMER_ENABLED', true),
+      // Plans and history; beside the clips state, outside the folders Tunarr scans.
+      file: path.resolve(str('PROGRAMMER_FILE', path.join(clipsDir, 'programmer.json'))),
+      // Use the LLM (when LLM_PROVIDER is set) to choose and order films.
+      useLlm: bool('PROGRAMMER_USE_LLM', true),
+      // Most films shown to the LLM per build, to keep prompts modest.
+      maxPool: num('PROGRAMMER_MAX_POOL', 120),
+      // Minutes between checks for channels due a rebuild.
+      checkEveryMinutes: num('PROGRAMMER_CHECK_MINUTES', 5),
+      // Choosing a whole lineup is a long prompt; local models need time.
+      llmTimeoutMs: num('PROGRAMMER_LLM_TIMEOUT_MS', 300_000),
+    },
     http: {
       port: num('PORT', 8090),
     },

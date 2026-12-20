@@ -6,6 +6,7 @@
 #   docker compose --profile tunarr up -d      # or run Tunarr from this file too
 #
 # Tunarr web UI, guide and in-browser player: http://<this-machine>:8000
+# AI programmer (channel moods):              http://<this-machine>:8090/
 # AI host status:                             http://<this-machine>:8090/status
 
 services:
