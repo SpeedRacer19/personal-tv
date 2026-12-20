@@ -57,7 +57,8 @@ export function head(title: string, brand: Brand): string {
 <meta name="theme-color" content="#11161b">
 <title>${escapeHtml(title)} · ${escapeHtml(brand.name)}</title>
 <link rel="icon" href="/ui/logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/ui/theme.css">`;
+<link rel="stylesheet" href="/ui/theme.css">
+<script>try { const a = localStorage.getItem('accent'); if (a && a !== 'blue') document.documentElement.dataset.accent = a; } catch {}</script>`;
 }
 
 export function sidebar(active: NavKey, brand: Brand): string {
@@ -67,16 +68,17 @@ export function sidebar(active: NavKey, brand: Brand): string {
   return `<aside class="sidebar" id="sidebar">
   <a class="brand" href="/"><img class="logo" src="/ui/logo.svg" alt=""><span class="wordmark">${escapeHtml(brand.name)}</span></a>
   <nav class="nav" aria-label="Main">${links}<div class="sep"></div><a href="/status">${icon('code')}<span>Status JSON</span></a></nav>
-  <div class="side-foot">${brand.tagline ? `<div class="tag">${escapeHtml(brand.tagline)}</div>` : ''}</div>
+  <div class="side-foot">${brand.tagline ? `<div class="tag">${escapeHtml(brand.tagline)}</div>` : ''}
+    <div class="accent-switch" role="group" aria-label="Accent colour"><button data-a="blue" title="Blue accent" aria-label="Blue accent"></button><button data-a="amber" title="Plex amber accent" aria-label="Plex amber accent"></button></div></div>
 </aside>
 <div class="scrim" id="scrim"></div>`;
 }
 
 /** Opens the content column and its top bar. Close with `</main></div>`. */
-export function topbar(title: string, actions = ''): string {
+export function topbar(title: string, actions = '', sub = ''): string {
   return `<div class="content">
 <header class="topbar">
-  <div class="left"><button class="ghost icon menu-btn" id="menu-btn" aria-label="Open navigation">${icon('menu')}</button><span class="page-title">${escapeHtml(title)}</span></div>
+  <div class="left"><button class="ghost icon menu-btn" id="menu-btn" aria-label="Open navigation">${icon('menu')}</button><span class="page-title">${escapeHtml(title)}</span>${sub ? `<span class="page-sub">${escapeHtml(sub)}</span>` : ''}</div>
   <div class="right" id="topbar-actions">${actions}</div>
 </header>
 <main>`;
@@ -88,16 +90,24 @@ export const NAV_SCRIPT = `<script>
   document.getElementById('menu-btn')?.addEventListener('click', () => b.classList.add('nav-open'));
   document.getElementById('scrim')?.addEventListener('click', () => b.classList.remove('nav-open'));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') b.classList.remove('nav-open'); });
+  const root = document.documentElement;
+  const mark = () => document.querySelectorAll('.accent-switch button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.a === (root.dataset.accent || 'blue'))));
+  document.querySelectorAll('.accent-switch button').forEach((x) => x.addEventListener('click', () => {
+    if (x.dataset.a === 'blue') delete root.dataset.accent; else root.dataset.accent = x.dataset.a;
+    try { localStorage.setItem('accent', x.dataset.a); } catch {}
+    mark();
+  }));
+  mark();
 })();
 </script>`;
 
 /** A whole server-rendered page. */
-export function page(opts: { title: string; active: NavKey; brand: Brand; body: string; actions?: string; script?: string }): string {
+export function page(opts: { title: string; sub?: string; active: NavKey; brand: Brand; body: string; actions?: string; script?: string }): string {
   return `<!DOCTYPE html><html lang="en"><head>
 ${head(opts.title, opts.brand)}
 </head><body>
 ${sidebar(opts.active, opts.brand)}
-${topbar(opts.title, opts.actions)}
+${topbar(opts.title, opts.actions, opts.sub)}
 ${opts.body}
 </main></div>
 ${NAV_SCRIPT}
