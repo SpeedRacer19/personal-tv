@@ -125,3 +125,19 @@ test('every designed ad look renders with its overlays and finish', async () => 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('ad layers are cut to what is drawn and every entry has motion', async () => {
+  const { alphaBox, growBox, layer } = await import('../src/adart.js');
+  const { motion } = await import('../src/adrender.js');
+  const box = alphaBox(layer('', '<rect x="400" y="300" width="200" height="100" fill="#fff"/>', 'pop').svg, 0)!;
+  assert.ok(Math.abs(box.x - 400) <= 4 && Math.abs(box.y - 300) <= 4, JSON.stringify(box));
+  assert.ok(Math.abs(box.w - 200) <= 8 && Math.abs(box.h - 100) <= 8, JSON.stringify(box));
+  assert.equal(alphaBox(layer('', '', 'pop').svg), null);
+  const big = growBox({ x: 0, y: 0, w: 1920, h: 1080 }, 2);
+  assert.deepEqual(big, { x: 0, y: 0, w: 1920, h: 1080 }, 'grown boxes stay inside the frame');
+  const s = (n: number) => n;
+  assert.match(motion('from-left', 'none', 1, s).x, /^-/);
+  assert.match(motion('drop', 'float', 1, s).y, /exp/);
+  assert.equal(motion('rise', 'none', 1, s).fadeIn, 0.6);
+  assert.match(motion('none', 'wiggle', 1, s).x, /sin/);
+});

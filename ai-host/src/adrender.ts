@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { Config } from './config.js';
 import type { Beat, CardScript } from './scripts.js';
 import { audioChains, clipSeconds, probeDuration, run, type RenderInput } from './render.js';
-import { FONT_FILE, LOOK_ART, rasterize, type Effect } from './adart.js';
+import { alphaBox, FONT_FILE, growBox, LOOK_ART, rasterize, rasterizePart, type Effect, type Entry, type Idle, type Overlay } from './adart.js';
 
 const XFADE = 0.45;
 
@@ -57,6 +57,64 @@ export function sceneStarts(beats: Beat[], voiceSeconds: number, D: number): num
   for (let i = n - 2; i >= 1; i--) starts[i] = Math.min(starts[i]!, starts[i + 1]! - minLen);
   starts[0] = 0;
   return starts.map((t) => Math.round(Math.max(0, t) * 100) / 100);
+}
+
+/** Older looks' anim names: 'wiggle' dropped in and wobbled, 'blink' blinked. */
+function normalise(o: Overlay): { svg: string; anim: Entry; idle?: Idle; delay?: number } {
+  if (o.anim === 'wiggle') return { ...o, anim: o.delay === undefined ? 'drop' : 'pop', idle: o.idle ?? 'wiggle' };
+  if (o.anim === 'blink') return { ...o, anim: 'none', idle: 'blink' };
+  return { ...o, anim: o.anim };
+}
+
+export const easeOutBack = (q: number) => 1 + 2.70158 * Math.pow(q - 1, 3) + 1.70158 * Math.pow(q - 1, 2);
+
+/**
+ * FFmpeg overlay offsets (x, y, in output pixels) for a layer that comes in
+ * with `entry` at `t0` and then does `idle`. Only overlay expressions
+ * available in FFmpeg 5.x are used.
+ */
+export function motion(entry: Entry, idle: Idle, t0: number, s: (n: number) => number): { x: string; y: string; fadeIn?: number } {
+  const T = t0.toFixed(2);
+  const tau = `max(0,t-${T})`;
+  const p = (d: number) => `clip((t-${T})/${d},0,1)`;
+  const back = (d: number) => `(1-(1+2.70158*pow(${p(d)}-1,3)+1.70158*pow(${p(d)}-1,2)))`;
+  let x = '0';
+  let y = '0';
+  let fadeIn: number | undefined;
+  switch (entry) {
+    case 'from-left':
+      x = `-${back(0.5)}*${s(1500)}`;
+      break;
+    case 'from-right':
+      x = `${back(0.5)}*${s(1500)}`;
+      break;
+    case 'from-below':
+      y = `${back(0.55)}*${s(900)}`;
+      break;
+    case 'drop':
+      // Falls in and bounces to rest.
+      y = `-${s(700)}*exp(-5.5*${tau})*abs(cos(7.5*${tau}))`;
+      break;
+    case 'rise':
+      y = `pow(1-${p(0.6)},3)*${s(70)}`;
+      fadeIn = 0.6;
+      break;
+    case 'fade':
+      fadeIn = 0.5;
+      break;
+    case 'fade-slow':
+      fadeIn = 1.2;
+      break;
+    default:
+      break;
+  }
+  if (idle === 'float') y += `+${s(10)}*sin(2.4*${tau})`;
+  else if (idle === 'sway') x += `+${s(16)}*sin(1.7*${tau})`;
+  else if (idle === 'wiggle') {
+    x += `+${s(7)}*sin(11*${tau})`;
+    y += `+${s(5)}*sin(9*${tau})`;
+  }
+  return { x, y, fadeIn };
 }
 
 function finish(effect: Effect, s: (n: number) => number): string {
@@ -123,16 +181,57 @@ export async function renderAd(cfg: Config['clips'], input: RenderInput, rand = 
       args.push('-framerate', '30', '-loop', '1', '-t', f2(len), '-i', file);
       sceneIdx.push(idx++);
     }
-    type Ov = { idx: number; anim: string; t0: number; t1: number };
+    // Overlays: each layer is cut to the part that has something on it, then
+    // moved, faded or (pop and stamp) scaled in, frame by frame, on its own.
+    const px = W / 1920;
+    type Ov = { idx: number; x: number; y: number; xe: string; ye: string; t0: number; t1: number; enable?: string; fadeIn?: number };
     const overlays: Ov[] = [];
     for (let i = 0; i < n; i++) {
-      for (const [j, o] of scenes[i]!.overlays.entries()) {
-        const file = path.join(tmp, `ov${i}-${j}.png`);
-        await rasterize(o.svg, W, file);
-        const t0 = starts[i]! + (i ? XFADE : 0.3);
-        const t1 = i === n - 1 ? D : starts[i + 1]! + XFADE / 2;
-        args.push('-framerate', '30', '-loop', '1', '-t', f2(t1 - t0), '-itsoffset', f2(t0), '-i', file);
-        overlays.push({ idx: idx++, anim: o.anim, t0, t1 });
+      const list = scenes[i]!.overlays;
+      const sceneEnd = i === n - 1 ? D : starts[i + 1]!;
+      const t1 = i === n - 1 ? D : starts[i + 1]! + XFADE / 2;
+      const first = starts[i]! + (i ? XFADE * 0.6 : 0.1);
+      // Squeeze the delays so everything is in by just past the middle of a short scene.
+      const room = Math.max(0.3, (sceneEnd - first) * 0.55);
+      const most = Math.max(0, ...list.map((o) => o.delay ?? 0));
+      const squeeze = most > room ? room / most : 1;
+      for (const [j, raw] of list.entries()) {
+        const o = normalise(raw);
+        const box = alphaBox(o.svg);
+        if (!box) continue;
+        const t0 = Math.min(first + (o.delay ?? 0) * squeeze, t1 - 0.4);
+        const base = path.join(tmp, `ov${i}-${j}`);
+        let still0 = t0;
+        if (o.anim === 'pop' || o.anim === 'stamp') {
+          const pop = o.anim === 'pop';
+          const dur = pop ? 0.4 : 0.3;
+          const frames = Math.round(dur * 30);
+          const canvas = growBox(box, pop ? 1.15 : 2.6);
+          await mkdir(base, { recursive: true });
+          for (let f = 0; f < frames; f++) {
+            const q = f / frames;
+            const k = pop ? 0.1 + 0.9 * easeOutBack(q) : 1 + 1.6 * (1 - q) * (1 - q);
+            await rasterizePart(o.svg, canvas, px, path.join(base, `f${String(f).padStart(3, '0')}.png`), k, box, pop ? 1 : 0.35 + 0.65 * q);
+          }
+          args.push('-framerate', '30', '-itsoffset', f2(t0), '-i', path.join(base, 'f%03d.png'));
+          overlays.push({ idx: idx++, x: Math.floor(canvas.x * px), y: Math.floor(canvas.y * px), xe: '0', ye: '0', t0, t1: t0 + dur });
+          still0 = t0 + dur;
+        }
+        const file = `${base}.png`;
+        await rasterizePart(o.svg, box, px, file);
+        args.push('-framerate', '30', '-loop', '1', '-t', f2(Math.max(0.1, t1 - still0)), '-itsoffset', f2(still0), '-i', file);
+        const m = motion(o.anim, o.idle ?? 'none', still0, s);
+        overlays.push({
+          idx: idx++,
+          x: Math.floor(box.x * px),
+          y: Math.floor(box.y * px),
+          xe: m.x,
+          ye: m.y,
+          t0: still0,
+          t1,
+          enable: o.idle === 'blink' ? `lt(mod(t-${f2(still0)},0.8),0.55)` : undefined,
+          fadeIn: m.fadeIn,
+        });
       }
     }
     const voiceIdx = input.voicePath ? idx++ : -1;
@@ -154,24 +253,17 @@ export async function renderAd(cfg: Config['clips'], input: RenderInput, rand = 
       last = `x${i}`;
     }
 
-    // Overlays: full-frame transparent layers, moved as a whole.
     for (const [k, o] of overlays.entries()) {
       const t0 = f2(o.t0);
       const t1 = f2(o.t1);
-      let x = '0';
-      let y = '0';
-      let enable = `between(t,${t0},${t1})`;
-      if (o.anim === 'wiggle') {
-        // Drops in from above, then wobbles.
-        x = `${s(7)}*sin(t*11)`;
-        y = `${s(5)}*cos(t*9)-pow(max(0,1-(t-${t0})/0.35),3)*${s(500)}`;
-      } else if (o.anim === 'blink') {
-        enable = `between(t,${t0},${t1})*lt(mod(t-${t0},0.8),0.55)`;
-      } else if (o.anim === 'drop') {
-        y = `-pow(max(0,1-(t-${t0})/0.4),3)*${s(400)}`;
-      }
-      chains.push(`[${o.idx}:v]setsar=1,settb=AVTB[ov${k}]`);
-      chains.push(`[${last}][ov${k}]overlay=x='${x}':y='${y}':enable='${enable}':eof_action=pass:format=auto[o${k}]`);
+      const enable = `between(t,${t0},${t1})${o.enable ? `*${o.enable}` : ''}`;
+      // Fade in where the motion asks for it, and always fade out as the scene leaves.
+      const fades = [
+        o.fadeIn ? `fade=t=in:st=${t0}:d=${f2(o.fadeIn)}:alpha=1` : '',
+        o.t1 - o.t0 > 0.5 ? `fade=t=out:st=${f2(o.t1 - 0.2)}:d=0.2:alpha=1` : '',
+      ].filter(Boolean);
+      chains.push(`[${o.idx}:v]format=rgba,${fades.length ? `${fades.join(',')},` : ''}setsar=1,settb=AVTB[ov${k}]`);
+      chains.push(`[${last}][ov${k}]overlay=x='${o.x}+(${o.xe})':y='${o.y}+(${o.ye})':enable='${enable}':eof_action=pass:format=auto[o${k}]`);
       last = `o${k}`;
     }
 
