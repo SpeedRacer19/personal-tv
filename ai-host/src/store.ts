@@ -17,6 +17,10 @@ export type ClipRecord = {
   /** Promos only: epoch ms after which the clip must not air. */
   expiresAt?: number;
   brand?: string;
+  /** Commercials: the product and what the ad is about, so new ads pick other subjects. */
+  product?: string;
+  topic?: string;
+  area?: string;
   /** Name of the clip style that made it. */
   style?: string;
   /** Promos only: guide key "channelId|start|title" so one airing gets one promo. */
@@ -79,6 +83,13 @@ export class ClipStore {
       .slice(-limit)
       .map((r) => r.brand)
       .filter((b): b is string => !!b);
+  }
+
+  /** The commercials on disk, oldest first, as the writer needs them to avoid repeats. */
+  recentAds(limit = 40): { brand?: string; product?: string; topic?: string; area?: string }[] {
+    return this.ofKind('commercial')
+      .slice(-limit)
+      .map(({ brand, product, topic, area }) => ({ brand, product, topic, area }));
   }
 
   hasPromo(promoKey: string): boolean {

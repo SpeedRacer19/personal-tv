@@ -205,7 +205,7 @@ export class Station {
   async sampleScript(styleId: string): Promise<CardScript> {
     const style = this.styles.get(styleId);
     if (!style) throw new Error(`No clip style "${styleId}"`);
-    if (style.kind === 'commercial') return this.writer.commercial(this.store.recentBrands(), style, this.styles.settings());
+    if (style.kind === 'commercial') return this.writer.commercial(this.store.recentAds(), style, this.styles.settings());
     if (style.kind === 'station-id') return this.writer.stationId(this.upNext().lines.map((l) => l.split(' · ')[0]!), '', style);
     return this.writer.promo({ title: 'Your Favourite Film', when: 'Tonight at 8:00 PM', channelName: 'Movies', channelNumber: 1, summary: 'A stand-in title for this preview.' }, style);
   }
@@ -240,7 +240,7 @@ export class Station {
         backdrop = await this.tunarr.artwork(pick.programId, 'fanart', ['landscape', 'thumbnail'], backTmp);
       }
     } else if (job.kind === 'commercial') {
-      script = await this.writer.commercial(this.store.recentBrands(), job.style ?? this.styles.pick('commercial'), this.styles.settings());
+      script = await this.writer.commercial(this.store.recentAds(), job.style ?? this.styles.pick('commercial'), this.styles.settings());
     } else {
       script = await this.writer.promo(job.subject, job.style ?? this.styles.pick('promo'));
       if (art && job.subject.programId) {
@@ -300,6 +300,7 @@ export class Station {
         createdAt: Date.now(),
         seconds,
         brand: script.brand,
+        ...(script.kind === 'commercial' ? { product: script.product, topic: script.topic, area: script.area } : {}),
         style: script.styleName,
         ...(job.kind === 'promo' ? { expiresAt: job.subject.start, promoKey: job.subject.key } : {}),
         ...(job.kind === 'station-id' && job.holiday ? { expiresAt: job.holiday.end, occasion: occasionKey(job.holiday) } : {}),

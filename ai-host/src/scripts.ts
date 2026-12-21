@@ -43,6 +43,10 @@ export type CardScript = {
   brand?: string;
   /** Commercials: the product's name. */
   product?: string;
+  /** Commercials: what the ad is about ("fitted sheets"), kept so later ads pick other subjects. */
+  topic?: string;
+  /** Commercials: the area of life the writer was steered to (AD_AREAS). */
+  area?: string;
   /** Commercials: the spoken beats with their captions, in order (the last is the call to action). */
   beats?: Beat[];
   /** Commercials: the visual look (adrender.ts). */
@@ -85,6 +89,7 @@ const StationIdSchema = z.object({
 
 const CommercialSchema = z.object({
   premises: z.array(z.string()).optional(),
+  topic: z.string().trim().max(80).default(''),
   brand: z.string().trim().min(2).max(40),
   product: z.string().trim().min(2).max(60),
   tagline: z.string().trim().min(2).max(80),
@@ -136,10 +141,63 @@ export const COMEDY_RULES = [
   '- Start from something TRUE: a real, specific, everyday annoyance, or a real ad cliche everyone recognises. The viewer should nod before they laugh.',
   '- Add ONE absurd twist and follow it with total commitment and its own logic. Silly enough that nobody could believe it, true enough to sting a little.',
   '- Play it completely straight, in the exact rhythm, catchphrases and cliches of the real genre. Never wink at the viewer or call it a parody.',
-  '- Be concrete and specific ("works on fitted sheets", "4 out of 5 dads", "seats seven action figures or five and a cooler"). Specific is funny; random is not.',
+  '- Be concrete and specific ("4 out of 5 dads", "seats seven action figures or five and a cooler", "now with 12 percent less beeping"). Specific is funny; random is not.',
   '- Escalate: each beat a little more ridiculous than the last. Save the biggest laugh for the end or slip it into the small print.',
   '- The brand and product names must sound like believable names for that genre, not joke names. No pun as the whole joke. No filler like "amazing" or "revolutionary".',
 ].join('\n');
+
+/**
+ * Parts of everyday life an ad's subject can come from. Each request gets one
+ * the recent ads haven't used, so a batch spreads across many subjects instead
+ * of the model's favourite (it once wrote three fitted-sheet ads out of eight).
+ */
+export const AD_AREAS = [
+  'the kitchen and cooking', 'commuting and traffic', 'the office and meetings', 'pets', 'the garden and yard',
+  'the bathroom', "kids' homework and school runs", 'the weather', 'phones and chargers', 'the grocery store',
+  'parking', 'the gym and exercise', 'neighbours', 'sleep and mornings', 'birthday parties', 'road trips',
+  'passwords and computers', 'the dentist and the doctor', 'flat-pack furniture', 'the TV remote and streaming',
+  'leftovers and the fridge', 'airports and flying', 'house plants', 'small talk and awkward social moments',
+  'hobbies and crafts', 'camping and the outdoors', 'shoes and socks', 'the car', 'holidays and relatives',
+  'money and bills', 'cleaning and dust', 'restaurants and takeout', 'hair and haircuts', 'the mail and parcels',
+  'getting older', 'board games and family game night', 'snacks', 'music and noise', 'sports fans', 'moving house',
+] as const;
+
+/** An ad already on air: what the writer must not repeat. */
+export type RecentAd = { brand?: string; product?: string; topic?: string; area?: string };
+
+const STOP = new Set(
+  'that this with your from have just they them their there what when will into than then very more most much some only also over about like make made does doing done thing things stuff every everyday real really other ones while where which still being been were each such the and for are but not you all any can had her was one our out day get has him his how man new now old see two way who boy did its let put say she too use time home house people kids family life work problem problems annoying annoyance trying getting forgetting little tiny'.split(' '),
+);
+
+/** The words that say what a topic is about ("fitted sheets" -> sheet, fitted). */
+export function topicWords(text: string): Set<string> {
+  const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  return new Set(
+    words
+      .filter((w) => w.length >= 4 && !STOP.has(w))
+      .map((w) => (w.endsWith('ies') ? `${w.slice(0, -3)}y` : w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w)),
+  );
+}
+
+/** The recent ad whose subject `topic` repeats, if any (they share a content word). */
+export function repeatedTopic(topic: string, recent: RecentAd[]): RecentAd | undefined {
+  const mine = topicWords(topic);
+  if (!mine.size) return undefined;
+  return recent.find((r) => {
+    const theirs = topicWords([r.topic, r.product].filter(Boolean).join(' '));
+    for (const w of mine) if (theirs.has(w)) return true;
+    return false;
+  });
+}
+
+/** Picks an area of life the last few ads haven't touched. */
+export function pickArea(recent: RecentAd[], rand = Math.random): string {
+  const used = new Set(recent.slice(-Math.floor(AD_AREAS.length / 2)).map((r) => r.area));
+  const fresh = AD_AREAS.filter((a) => !used.has(a));
+  return pick(fresh.length ? fresh : AD_AREAS, rand);
+}
+
+const asRecent = (list: (string | RecentAd)[]): RecentAd[] => list.map((r) => (typeof r === 'string' ? { brand: r } : r));
 
 /** Pulls the first JSON object out of a model reply, tolerating fences and chatter. */
 export function extractJson(text: string): unknown {
@@ -215,14 +273,24 @@ export class ScriptWriter {
     return base;
   }
 
-  /** A fake commercial in `style` (default: the built-in infomercial). */
-  async commercial(recentBrands: string[], style?: ClipStyle, settings?: StyleSettings): Promise<CardScript> {
+  /**
+   * A fake commercial in `style` (default: the built-in infomercial).
+   * `recent`: ads already on air (or just brand names). The new ad avoids
+   * their brands and their subjects, and is steered to a fresh area of life.
+   */
+  async commercial(recent: (string | RecentAd)[], style?: ClipStyle, settings?: StyleSettings): Promise<CardScript> {
     const { cfg } = this;
+    const ads = asRecent(recent);
+    const brands = ads.map((a) => a.brand).filter((b): b is string => !!b);
+    const subjects = ads
+      .map((a) => [a.topic, a.product].filter(Boolean).join(' / '))
+      .filter(Boolean)
+      .slice(-30);
     const st = style ?? builtInStyle('infomercial')!;
     const seconds = commercialTarget(cfg, settings);
     const words = wordsFor(seconds - 2);
-    const reply = await this.llm.write(
-      systemPrompt(cfg),
+    const area = pickArea(ads, this.rand);
+    const prompt = (retry: string) =>
       [
         `Write a fake TV commercial, about ${seconds} seconds read aloud, in this style: ${st.name}.`,
         st.brief ? `The style: ${st.brief}` : '',
@@ -231,36 +299,59 @@ export class ScriptWriter {
         '',
         COMEDY_RULES,
         '',
-        'First jot down three quite different premises, then write the ad for the funniest one.',
-        recentBrands.length ? `Do not reuse these brands: ${recentBrands.join(', ')}.` : '',
-        'Return {"premises": ["three one-line premises"], "brand": "...", "product": "the product name", "tagline": "max 8 words",',
+        `For variety, find this ad's subject in this part of everyday life: ${area}. Bend it to fit the style; if it truly cannot fit, pick any other subject.`,
+        subjects.length
+          ? `These ads already air on this station. Your subject must have nothing to do with any of them (not the same object, chore or annoyance, even under another name): ${subjects.join('; ')}.`
+          : '',
+        brands.length ? `Do not reuse these brands: ${brands.join(', ')}.` : '',
+        retry,
+        'First jot down three premises about quite different subjects, then write the ad for the funniest one.',
+        'Return {"premises": ["three one-line premises"], "topic": "the everyday thing or annoyance the ad is about, 2 to 5 words", "brand": "...", "product": "the product name", "tagline": "max 8 words",',
         ' "beats": [{"say": "what the voice says in this beat", "caption": "on-screen words for this beat, max 6 words"}],',
         ' "offer": "short price or deal line, or empty", "contact": "fake phone number or address, or empty",',
         ' "disclaimer": "one line of small print with a quiet joke in it"}.',
         `Use 3 to 5 beats: the hook, the product, one or two escalating details, and a last call-to-action beat that says the brand. All "say" lines together: at most ${words} words.`,
       ]
         .filter((l, i, a) => l || (a[i - 1] ?? '') !== '')
-        .join('\n'),
-    );
-    const parsed = reply ? CommercialSchema.safeParse(beatsFromCards(extractJson(reply))) : null;
-    if (parsed?.success && !recentBrands.some((b) => b.toLowerCase() === parsed.data.brand.toLowerCase())) {
+        .join('\n');
+
+    let retry = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = await this.llm.write(systemPrompt(cfg), prompt(retry));
+      const parsed = reply ? CommercialSchema.safeParse(beatsFromCards(extractJson(reply))) : null;
+      if (!parsed?.success) {
+        if (reply && parsed) console.warn(`[scripts] commercial reply not usable: ${parsed.error.issues[0]?.message}`);
+        break;
+      }
       const d = parsed.data;
+      const topic = d.topic || d.product;
+      const sameBrand = brands.some((b) => b.toLowerCase() === d.brand.toLowerCase());
+      const twin = repeatedTopic(topic, ads);
+      if (sameBrand || twin) {
+        const why = sameBrand ? `the brand "${d.brand}" is already taken` : `"${topic}" is too close to an ad already on air (${[twin!.topic, twin!.product].filter(Boolean).join(' / ')})`;
+        console.warn(`[scripts] commercial rejected: ${why}`);
+        retry = `Your last attempt was rejected: ${why}. Choose a completely different subject and brand.`;
+        continue;
+      }
       const beats = fitBeats(
         d.beats.map((b) => ({ say: b.say, caption: b.caption || '' })),
         words,
       );
-      return commercialScript(st, {
-        brand: d.brand,
-        product: d.product,
-        tagline: d.tagline,
-        beats,
-        offer: d.offer,
-        contact: d.contact,
-        disclaimer: d.disclaimer,
-      });
+      return {
+        ...commercialScript(st, {
+          brand: d.brand,
+          product: d.product,
+          tagline: d.tagline,
+          beats,
+          offer: d.offer,
+          contact: d.contact,
+          disclaimer: d.disclaimer,
+        }),
+        topic,
+        area,
+      };
     }
-    if (reply && parsed && !parsed.success) console.warn(`[scripts] commercial reply not usable: ${parsed.error.issues[0]?.message}`);
-    return templates.commercial(cfg, recentBrands, this.rand, st, words);
+    return templates.commercial(cfg, ads, this.rand, st, words);
   }
 
   async promo(subject: PromoSubject, style?: ClipStyle): Promise<CardScript> {
@@ -638,10 +729,11 @@ export const templates = {
     };
   },
 
-  commercial(cfg: Config, recentBrands: string[], rand = Math.random, style?: ClipStyle, maxWords?: number): CardScript {
+  commercial(cfg: Config, recent: (string | RecentAd)[], rand = Math.random, style?: ClipStyle, maxWords?: number): CardScript {
     const st = style ?? builtInStyle('infomercial')!;
+    const ads = asRecent(recent);
     const all = adsFor(st);
-    const fresh = all.filter((p) => !recentBrands.includes(p.brand));
+    const fresh = all.filter((p) => !ads.some((a) => a.brand === p.brand) && !repeatedTopic(`${p.product} ${p.tagline}`, ads));
     const ad = pick(fresh.length ? fresh : all, rand);
     const words = maxWords ?? wordsFor(commercialTarget(cfg) - 2);
     return commercialScript(st, { ...ad, beats: fitBeats(ad.beats, words) });
