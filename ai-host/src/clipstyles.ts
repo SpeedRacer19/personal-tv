@@ -111,7 +111,7 @@ export const DEFAULT_STYLES: ClipStyle[] = [
     brief:
       'A loud late-night infomercial. Open on someone failing hilariously at an everyday task in black and white ("There has to be a better way!"), ' +
       'then a gadget that solves it in an absurdly over-engineered way. "But wait, there\'s more!", a second free one, a fake price and a fake phone number. ' +
-      'Problems must be real and relatable (fitted sheets, the last bit of ketchup, untangling cables).',
+      'Problems must be real and relatable, the kind of small daily fight everyone has lost.',
   }),
   c({
     id: 'pharma',

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../src/config.js';
-import { ScriptWriter, extractJson, trimWords, templates, fitBeats, FAKE_ADS } from '../src/scripts.js';
+import { ScriptWriter, extractJson, trimWords, templates, fitBeats, FAKE_ADS, repeatedTopic, pickArea, AD_AREAS } from '../src/scripts.js';
 import { builtInStyle, ClipStyleStore, newStyleId } from '../src/clipstyles.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -139,4 +139,46 @@ test('OpenAI voice without a key falls back to Piper', async () => {
   const { createTts } = await import('../src/tts.js');
   const tts = createTts({ ...cfg.tts, engine: 'openai', openaiApiKey: '', openaiBaseUrl: 'https://api.openai.com/v1' });
   assert.match(tts.label, /^piper/);
+});
+
+test('topic repeats are caught across wording', () => {
+  const recent = [{ brand: 'Sheet Wrangler', product: 'The Sheet Wrangler', topic: 'folding fitted sheets' }];
+  assert.ok(repeatedTopic('bed sheet corners', recent));
+  assert.equal(repeatedTopic('tangled phone chargers', recent), undefined);
+  assert.equal(repeatedTopic('', recent), undefined);
+});
+
+test('pickArea skips areas the recent ads used', () => {
+  const used = AD_AREAS.slice(0, AD_AREAS.length - 1).map((area) => ({ area }));
+  // Only the last half count, so the first half are free again; never a recent one.
+  for (let i = 0; i < 20; i++) {
+    const a = pickArea(used, Math.random);
+    assert.ok(!used.slice(-Math.floor(AD_AREAS.length / 2)).some((u) => u.area === a));
+  }
+});
+
+test('commercial prompt lists ads on air and an area, and retries a repeated subject', async () => {
+  const prompts: string[] = [];
+  const ad = (topic: string, brand: string) =>
+    JSON.stringify({
+      topic, brand, product: `${brand} Pro`, tagline: 'It works.',
+      beats: [{ say: 'Hook line here.', caption: 'HOOK' }, { say: `${brand}. It works.`, caption: 'BUY' }],
+    });
+  const replies = [ad('bed sheet corners', 'Cornerly'), ad('lost TV remotes', 'Remotely')];
+  const llm: Llm = { label: 'fake', write: async (_s, p) => (prompts.push(p), replies.shift() ?? null) };
+  const s = await new ScriptWriter(cfg, llm, () => 0).commercial([{ brand: 'Sheet Wrangler', product: 'The Sheet Wrangler', topic: 'fitted sheets' }]);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0]!, /already air on this station.*fitted sheets/);
+  assert.match(prompts[0]!, new RegExp(`part of everyday life: ${AD_AREAS[0]}`));
+  assert.match(prompts[1]!, /too close to an ad already on air/);
+  assert.equal(s.brand, 'Remotely');
+  assert.equal(s.topic, 'lost TV remotes');
+  assert.equal(s.area, AD_AREAS[0]);
+});
+
+test('template fallback skips a template whose subject is already on air', () => {
+  for (let i = 0; i < 10; i++) {
+    const s = templates.commercial(cfg, [{ topic: 'fitted sheets' }], Math.random, builtInStyle('infomercial'));
+    assert.notEqual(s.brand, 'Sheet Wrangler');
+  }
 });
