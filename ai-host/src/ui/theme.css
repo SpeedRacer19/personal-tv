@@ -247,6 +247,8 @@ th { color: var(--dimmer); font-weight: 600; font-size: 11px; text-transform: up
 td.t { white-space: nowrap; color: var(--accent); font-variant-numeric: tabular-nums; }
 td.why { color: var(--dimmer); }
 tr.intro td { color: var(--dimmer); font-style: italic; }
+tr.marathon td:nth-child(2) { color: var(--accent); }
+button.tiny { padding: 2px 9px; min-height: 0; font-size: 13px; line-height: 1.4; }
 tr.spare td { opacity: .5; }
 tr.divider td { text-align: center; color: var(--dimmer); border-bottom: 1px dashed var(--line); background: rgba(var(--accent-rgb), .05); }
 

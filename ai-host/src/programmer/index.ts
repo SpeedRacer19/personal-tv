@@ -14,6 +14,8 @@ import { loadCatalog, ruleBreak, type Catalog, type Film } from './catalog.js';
 import { describeMoodRules, flowOrder, moodBreak, moodRules, moodScore, readMood } from './mood.js';
 import { PlanStore, type Plan, type PlannedItem } from './plans.js';
 import { IntroMaker, type IntroSubject } from './intros.js';
+import { UpNextMaker, type UpNextSubject } from './upnext.js';
+import { layoutAround, marathonBookings, type Placed } from './marathons.js';
 import { HolidayStore, holidayAt, holidayScore, type Occurrence } from '../holidays.js';
 
 const CATALOG_TTL_MS = 10 * 60_000;
@@ -73,6 +75,7 @@ export class Programmer {
     plans?: PlanStore,
     private rand: () => number = Math.random,
     readonly intros: IntroMaker | null = null,
+    readonly upNext: UpNextMaker | null = null,
   ) {
     this.plans = plans ?? new PlanStore(cfg.programmer.file);
     this.holidays = new HolidayStore(path.join(path.dirname(cfg.programmer.file), 'holidays.json'));
@@ -372,6 +375,26 @@ export class Programmer {
       );
     }
 
+    // Marathons on this channel are booked at their own times; the picks fill around them.
+    const startTime = Math.floor(now / 60_000) * 60_000;
+    const firstMark = startTime + leadMs(startTime, plan.padMinutes);
+    const mar = marathonBookings(this.plans.marathons(), channel.id, catalog.films, plan, firstMark, startTime + targetMs, slot);
+    notes.push(...mar.notes);
+    let placed: Placed[] = picks.map((film) => ({ film }));
+    let hoursOut = hours;
+    if (mar.bookings.length) {
+      const booked = new Set(mar.bookings.map((b) => b.film.id));
+      const regular = picks.filter((f) => !booked.has(f.id));
+      const inPicks = new Set(picks.map((f) => f.id));
+      const spare = unique.filter((f) => !inPicks.has(f.id) && !booked.has(f.id));
+      // A few hours past the last marathon, so the held rebuild has room to run.
+      const end = Math.max(startTime + targetMs, ...mar.windows.map((w) => w[1] + 3 * 3_600_000));
+      placed = layoutAround(regular, spare, mar.bookings, firstMark, end, slot);
+      hoursOut = Math.max(hours, Math.round((end - startTime) / 3_600_000));
+      const names = [...new Set(mar.bookings.map((b) => b.marathon.name))];
+      notes.push(`Marathon${names.length > 1 ? 's' : ''} in this lineup: ${names.join(', ')}. Scheduled rebuilds wait until ${names.length > 1 ? 'they end' : 'it ends'}.`);
+    }
+
     // Shows pick up where they left off: after the last episode that aired.
     const shows = state.shows ?? {};
     const resumeAfter = (f: Film): string | undefined => {
@@ -382,9 +405,10 @@ export class Programmer {
     const nextEp = new Map<string, number>();
     const usedEps = new Map<string, number>();
     const entries: Entry[] = [];
-    picks.forEach((f, block) => {
+    placed.forEach(({ film: f, fixedStart, marathon }, block) => {
       if (f.kind === 'movie') {
-        entries.push({ block, film: f, id: f.id, durationMs: f.durationMs, item: { programId: f.id, kind: 'movie', title: f.title, year: f.year, rating: f.rating, minutes: Math.round(f.durationMs / 60_000), why: why.get(f.id) } });
+        const mwhy = marathon ? `${marathon.name} marathon, part ${marathon.part} of ${marathon.of}` : undefined;
+        entries.push({ block, film: f, id: f.id, durationMs: f.durationMs, fixedStart, marathon, item: { programId: f.id, kind: 'movie', title: f.title, year: f.year, rating: f.rating, minutes: Math.round(f.durationMs / 60_000), why: mwhy ?? why.get(f.id), marathon } });
         return;
       }
       const eps = f.episodes!;
@@ -405,6 +429,7 @@ export class Programmer {
           film: f,
           id: e.id,
           durationMs: e.durationMs,
+          fixedStart: k === 0 ? fixedStart : undefined,
           item: {
             programId: e.id,
             kind: 'episode',
@@ -420,44 +445,53 @@ export class Programmer {
       nextEp.set(f.id, (i + n) % eps.length);
     });
 
-    const startTime = Math.floor(now / 60_000) * 60_000;
     let { lineup, items } = assemble(entries, startTime, plan.padMinutes);
 
     // Host intros are rendered only when writing; a preview just says where they'd go.
     let introFiles: Set<string> | null = null;
     // Only a channel switched on (with scheduled rebuilds on) gets rebuilt automatically.
-    const nextRebuildAt = plan.enabled && this.cfg.programmer.enabled ? nextDueMoment(plan, now) : null;
+    // A rebuild due during a marathon waits until it ends.
+    const nextRebuildAt = plan.enabled && this.cfg.programmer.enabled ? pastHolds(nextDueMoment(plan, now), mar.windows) : null;
     const setting = this.cfg.programmer.introsPerBuild;
+    let upNextFiles: Set<string> | null = null;
+    const blockStart = (b: number) => items[entries.findIndex((e) => e.block === b)]!.start;
+    // Features after the next rebuild never air (that rebuild replaces them),
+    // so by default only those before it, plus a margin, get an intro.
+    const beforeRebuild = (b: number) => nextRebuildAt === null || blockStart(b) < nextRebuildAt + 3 * 3_600_000;
+    const features = new Set(entries.map((e) => e.block)).size;
+    let introBlocks: number[] = [];
+    let upNextBlocks: number[] = [];
     if (plan.intros && this.intros && setting !== 0) {
       const all = introSlots(entries, lineup, plan.padMinutes);
-      const blockStart = (b: number) => items[entries.findIndex((e) => e.block === b)]!.start;
-      // Features after the next rebuild never air (that rebuild replaces them),
-      // so by default only those before it, plus a margin, get an intro.
-      const slots =
-        setting === 'auto'
-          ? all.filter((b) => nextRebuildAt === null || blockStart(b) < nextRebuildAt + 3 * 3_600_000)
-          : all.slice(0, setting);
-      const features = new Set(entries.map((e) => e.block)).size;
+      introBlocks = setting === 'auto' ? all.filter(beforeRebuild) : all.slice(0, setting);
       const why =
         setting === 'auto'
-          ? nextRebuildAt !== null && slots.length < features
-            ? ` The other ${features - slots.length} come after the next rebuild (${describeTime(nextRebuildAt)}), which replaces them before they air.`
+          ? nextRebuildAt !== null && introBlocks.length < features
+            ? ` The other ${features - introBlocks.length} come after the next rebuild (${describeTime(nextRebuildAt)}), which replaces them before they air.`
             : ''
-          : slots.length < features
+          : introBlocks.length < features
             ? ` Capped at ${setting} by PROGRAMMER_INTROS_PER_BUILD.`
             : '';
       if (all.length < features && padMs) notes.push(`${features - all.length} feature(s) have no break long enough before them for an intro.`);
       if (!opts.write) {
-        if (slots.length) notes.push(`The host will introduce ${slots.length} of ${features} features when this is written to Tunarr.${why}`);
-      } else if (slots.length) {
-        if (why) notes.push(`Host intros for ${slots.length} of ${features} features.${why}`);
-        try {
-          const made = await this.makeIntros(channel, entries, items, slots, notes, occ);
-          introFiles = new Set([...made.values()].map((m) => m.file));
-          if (made.size) ({ lineup, items } = assemble(entries, startTime, plan.padMinutes, made));
-        } catch (err) {
-          notes.push(`Intros skipped: ${(err as Error).message}`);
-        }
+        if (introBlocks.length) notes.push(`The host will introduce ${introBlocks.length} of ${features} features when this is written to Tunarr.${why}`);
+      } else if (introBlocks.length && why) notes.push(`Host intros for ${introBlocks.length} of ${features} features.${why}`);
+    }
+    if (plan.upNext && this.upNext && setting !== 0) {
+      // Every feature but the first: the lower-third airs as the one before it ends.
+      const first = entries[0]?.block;
+      const all = introSlots(entries, lineup, plan.padMinutes, 45_000).filter((b) => b !== first);
+      upNextBlocks = setting === 'auto' ? all.filter(beforeRebuild) : all.slice(0, setting);
+      if (!opts.write && upNextBlocks.length) notes.push(`An "Up next" lower-third will air as each feature ends (${upNextBlocks.length}) when this is written to Tunarr.`);
+    }
+    if (opts.write && (introBlocks.length || upNextBlocks.length)) {
+      try {
+        const made = await this.makeClips(channel, entries, items, introBlocks, upNextBlocks, notes, occ, now);
+        introFiles = new Set([...made.intros.values()].map((m) => m.file));
+        upNextFiles = new Set([...made.upNext.values()].map((m) => m.file));
+        if (made.intros.size || made.upNext.size) ({ lineup, items } = assemble(entries, startTime, plan.padMinutes, made.intros, made.upNext));
+      } catch (err) {
+        notes.push(`Intros and up-next clips skipped: ${(err as Error).message}`);
       }
     }
 
@@ -474,6 +508,8 @@ export class Programmer {
       }
       for (const it of items) if (it.kind === 'movie') state.history[it.programId] = it.start;
       if (this.intros && introFiles) await this.intros.prune(channel.id, introFiles).catch(() => 0);
+      if (this.upNext && (upNextFiles || !plan.upNext)) await this.upNext.prune(channel.id, upNextFiles ?? new Set()).catch(() => 0);
+      state.holds = mar.windows.length ? mar.windows : undefined;
       // Remember each show's place: what aired before now, and what this build booked.
       const nextShows: NonNullable<typeof state.shows> = {};
       for (const id of new Set([...Object.keys(shows), ...entries.filter((e) => e.film.kind === 'show').map((e) => e.film.id)])) {
@@ -496,7 +532,7 @@ export class Programmer {
       theme,
       eligible: eligible.length,
       excluded,
-      hours,
+      hours: hoursOut,
       items,
       lineup,
       startTime,
@@ -507,20 +543,26 @@ export class Programmer {
     };
   }
 
-  /** Renders intros for the given blocks and finds them in Tunarr. Returns block -> intro. */
-  private async makeIntros(
+  /**
+   * Renders host intros and up-next lower-thirds for the given blocks, then
+   * finds them in Tunarr. Returns block -> clip for each kind.
+   */
+  private async makeClips(
     channel: TunarrChannel,
     entries: Entry[],
     items: PlannedItem[],
-    blocks: number[],
+    introBlocks: number[],
+    upNextBlocks: number[],
     notes: string[],
-    occ: Occurrence | null = null,
-  ): Promise<Map<number, Intro>> {
-    const maker = this.intros!;
-    const files = new Map<number, string>();
+    occ: Occurrence | null,
+    now: number,
+  ): Promise<{ intros: Map<number, Intro>; upNext: Map<number, Intro> }> {
+    const firstOf = (block: number) => entries.findIndex((e) => e.block === block);
+    const introFiles = new Map<number, string>();
+    const upFiles = new Map<number, string>();
     let failed = 0;
-    for (const block of blocks) {
-      const first = entries.findIndex((e) => e.block === block);
+    for (const block of introBlocks) {
+      const first = firstOf(block);
       const film = entries[first]!.film;
       const subject: IntroSubject = {
         film,
@@ -528,6 +570,7 @@ export class Programmer {
         start: items[first]!.start,
         channelName: channel.name,
         channelNumber: channel.number,
+        marathon: entries[first]!.marathon,
         holiday: occ
           ? { name: occ.holiday.name, greeting: occ.holiday.greeting, onTheDay: items[first]!.start >= occ.day && items[first]!.start < occ.end }
           : undefined,
@@ -540,30 +583,59 @@ export class Programmer {
             : undefined,
       };
       try {
-        files.set(block, (await maker.make(subject, channel.id)).file);
+        introFiles.set(block, (await this.intros!.make(subject, channel.id)).file);
       } catch (err) {
         failed++;
         console.warn(`[intros] ${film.title}: ${(err as Error).message}`);
       }
     }
     if (failed) notes.push(`${failed} intro(s) could not be rendered and were left out.`);
-    if (!files.size) return new Map();
+    let upFailed = 0;
+    for (const block of upNextBlocks) {
+      const first = firstOf(block);
+      const e = entries[first]!;
+      const prev = entries[first - 1];
+      const laterIdx = entries.findIndex((x) => x.block > block);
+      const subject: UpNextSubject = {
+        next: e.film,
+        start: items[first]!.start,
+        nextProgramId: e.id,
+        prevProgramId: prev?.id,
+        later: laterIdx >= 0 ? { title: entries[laterIdx]!.film.title, start: items[laterIdx]!.start } : undefined,
+        marathon: e.marathon,
+        channelName: channel.name,
+        channelNumber: channel.number,
+        episodes: e.film.kind === 'show' ? entries.filter((x) => x.block === block).length : undefined,
+      };
+      try {
+        upFiles.set(block, (await this.upNext!.make(subject, channel.id, now)).file);
+      } catch (err) {
+        upFailed++;
+        console.warn(`[up next] ${e.film.title}: ${(err as Error).message}`);
+      }
+    }
+    if (upFailed) notes.push(`${upFailed} up-next clip(s) could not be rendered and were left out.`);
+    if (!introFiles.size && !upFiles.size) return { intros: new Map(), upNext: new Map() };
 
-    // Tunarr must scan the new files before a lineup can point at them.
-    const source = await this.tunarr.ensureSource([maker.tunarrDir]);
+    // Tunarr must scan the new files before a lineup can point at them. Both kinds live in the intros folder.
+    const dir = (this.intros ?? this.upNext)!.tunarrDir;
+    const source = await this.tunarr.ensureSource([dir]);
     await this.tunarr.scanAndWait(source.id, 120_000, this.scanPollMs);
     const fresh = (await this.tunarr.mediaSources()).find((s) => s.id === source.id) ?? source;
-    const lib = fresh.libraries.find((l) => (l.externalKey ?? '').replace(/\/+$/, '') === maker.tunarrDir);
-    if (!lib) throw new Error(`Tunarr has no library for ${maker.tunarrDir} yet`);
+    const lib = fresh.libraries.find((l) => (l.externalKey ?? '').replace(/\/+$/, '') === dir);
+    if (!lib) throw new Error(`Tunarr has no library for ${dir} yet`);
     const programs = await this.tunarr.libraryPrograms(lib.id);
     const byPath = new Map(programs.map((p) => [p.program?.externalId ?? '', p]));
-    const out = new Map<number, Intro>();
-    for (const [block, file] of files) {
-      const p = byPath.get(`${maker.tunarrDir}/${file}`);
-      if (p && p.duration > 0) out.set(block, { id: p.id, durationMs: p.duration, file, title: entries.find((e) => e.block === block)!.film.title });
-    }
-    if (out.size < files.size) notes.push(`${files.size - out.size} intro(s) were not found in Tunarr after the scan and were left out.`);
-    return out;
+    const find = (files: Map<number, string>, what: string) => {
+      const out = new Map<number, Intro>();
+      for (const [block, file] of files) {
+        const p = byPath.get(`${dir}/${file}`);
+        if (p && p.duration > 0) out.set(block, { id: p.id, durationMs: p.duration, file, title: entries.find((e) => e.block === block)!.film.title });
+      }
+      if (out.size < files.size) notes.push(`${files.size - out.size} ${what} were not found in Tunarr after the scan and were left out.`);
+      return out;
+    };
+    return { intros: find(introFiles, 'intro(s)'), upNext: find(upFiles, 'up-next clip(s)') };
   }
 
   /** Whether the holiday a channel should play now differs from the one its last build played. */
@@ -593,6 +665,8 @@ export class Programmer {
       const holidayChanged =
         plan.enabled && plan.holiday && this.cfg.programmer.enabled && state.lastRunAt !== undefined && this.holidayChanged(ch.id, plan, now);
       if (!isDue(plan, state.lastRunAt, now) && !holidayChanged) continue;
+      // Never cut into a marathon that is on the air; rebuild once it ends.
+      if (state.holds?.some(([a, b]) => now >= a && now < b)) continue;
       try {
         await this.build(ch.id, { write: true, now });
         ran.push(ch.name);
@@ -610,7 +684,16 @@ export class Programmer {
   }
 }
 
-type Entry = { block: number; film: Film; id: string; durationMs: number; item: Omit<PlannedItem, 'start'> };
+type Entry = {
+  block: number;
+  film: Film;
+  id: string;
+  durationMs: number;
+  item: Omit<PlannedItem, 'start'>;
+  /** Marathon features: the time it is booked for (a break fills any gap before it). */
+  fixedStart?: number;
+  marathon?: PlannedItem['marathon'];
+};
 
 /**
  * Lays entries out as a Tunarr lineup starting at `startTime`. With padding,
@@ -638,43 +721,91 @@ export function introSlots(entries: Entry[], lineup: ManualLineupItem[], padMinu
   return out;
 }
 
-export function assemble(entries: Entry[], startTime: number, padMinutes: number, intros?: Map<number, Intro>) {
+export function assemble(entries: Entry[], startTime: number, padMinutes: number, intros?: Map<number, Intro>, upNext?: Map<number, Intro>) {
   const padMs = padMinutes * 60_000;
   const lineup: ManualLineupItem[] = [];
   const items: PlannedItem[] = [];
   let cursor = startTime;
-  if (padMs) {
-    const d = new Date(startTime);
-    const minuteOfDay = d.getHours() * 60 + d.getMinutes();
-    const lead = ((padMinutes - (minuteOfDay % padMinutes)) % padMinutes) * 60_000;
-    if (lead > 0) {
-      lineup.push({ type: 'flex', duration: lead });
-      cursor += lead;
-    }
+  // Back-to-back breaks are one break, so clips can sit at its start and end.
+  const pushFlex = (ms: number) => {
+    const last = lineup[lineup.length - 1];
+    if (last?.type === 'flex') last.duration += ms;
+    else lineup.push({ type: 'flex', duration: ms });
+  };
+  const lead = leadMs(startTime, padMinutes);
+  if (lead > 0) {
+    pushFlex(lead);
+    cursor += lead;
   }
   entries.forEach((e, k) => {
-    const intro = intros?.get(e.block);
-    if (intro && (k === 0 || entries[k - 1]!.block !== e.block)) {
+    const firstOfBlock = k === 0 || entries[k - 1]!.block !== e.block;
+    if (firstOfBlock && e.fixedStart !== undefined && e.fixedStart - cursor >= 1000) {
+      pushFlex(e.fixedStart - cursor);
+      cursor = e.fixedStart;
+    }
+    const intro = firstOfBlock ? intros?.get(e.block) : undefined;
+    const up = firstOfBlock && k > 0 ? upNext?.get(e.block) : undefined;
+    const clipItem = (c: Intro, kind: 'intro' | 'upnext', start: number): PlannedItem => ({
+      programId: c.id,
+      kind,
+      title: `${kind === 'intro' ? 'Host intro' : 'Up next'}: ${c.title}`,
+      year: null,
+      rating: null,
+      minutes: Math.round(c.durationMs / 6000) / 10,
+      start,
+    });
+    if (up) {
       const prev = lineup[lineup.length - 1];
-      const introItem: PlannedItem = { programId: intro.id, kind: 'intro', title: `Host intro: ${intro.title}`, year: null, rating: null, minutes: Math.round(intro.durationMs / 6000) / 10, start: 0 };
-      if (!padMs) {
+      const need = up.durationMs + (intro && padMs ? intro.durationMs : 0) + 1000;
+      if (prev?.type === 'flex' && prev.duration >= need) {
+        // At the very start of the break, right as the last feature ends.
+        const breakStart = cursor - prev.duration;
+        lineup.pop();
+        lineup.push({ type: 'content', id: up.id, duration: up.durationMs });
+        lineup.push({ type: 'flex', duration: prev.duration - up.durationMs });
+        items.push(clipItem(up, 'upnext', breakStart));
+      } else if (!padMs) {
+        lineup.push({ type: 'content', id: up.id, duration: up.durationMs });
+        items.push(clipItem(up, 'upnext', cursor));
+        cursor += up.durationMs;
+      }
+    }
+    if (intro) {
+      const prev = lineup[lineup.length - 1];
+      if (!padMs && !(prev?.type === 'flex' && prev.duration >= intro.durationMs + 1000)) {
         lineup.push({ type: 'content', id: intro.id, duration: intro.durationMs });
-        items.push({ ...introItem, start: cursor });
+        items.push(clipItem(intro, 'intro', cursor));
         cursor += intro.durationMs;
       } else if (prev?.type === 'flex' && prev.duration >= intro.durationMs + 1000) {
         // Sit at the end of the break, so the feature still starts on its mark.
         prev.duration -= intro.durationMs;
         lineup.push({ type: 'content', id: intro.id, duration: intro.durationMs });
-        items.push({ ...introItem, start: cursor - intro.durationMs });
+        items.push(clipItem(intro, 'intro', cursor - intro.durationMs));
       }
     }
     lineup.push({ type: 'content', id: e.id, duration: e.durationMs });
     items.push({ ...e.item, start: cursor });
     const span = padMs ? Math.ceil(e.durationMs / padMs) * padMs : e.durationMs;
-    if (span - e.durationMs >= 1000) lineup.push({ type: 'flex', duration: span - e.durationMs });
+    if (span - e.durationMs >= 1000) pushFlex(span - e.durationMs);
     cursor += span;
   });
   return { lineup, items };
+}
+
+/** The break before the first start mark at or after `startTime`. */
+export function leadMs(startTime: number, padMinutes: number): number {
+  if (!padMinutes) return 0;
+  const d = new Date(startTime);
+  const minuteOfDay = d.getHours() * 60 + d.getMinutes();
+  return ((padMinutes - (minuteOfDay % padMinutes)) % padMinutes) * 60_000;
+}
+
+/** `at`, moved to the end of any hold window it falls in. */
+export function pastHolds(at: number | null, holds: [number, number][]): number | null {
+  if (at === null) return null;
+  let t = at;
+  for (const [a, b] of [...holds].sort((x, y) => x[0] - y[0])) if (t >= a && t < b) t = b;
+  return t;
 }
 
 export function defaultHours(plan: Plan): number {

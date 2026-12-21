@@ -510,3 +510,187 @@ test('holiday channel resting between holidays uses its mood', async () => {
   assert.ok(r.notes.some((n) => n.includes('No holiday right now')));
   assert.ok(r.items.length > 0);
 });
+
+// ---- marathons and up-next lower-thirds -------------------------------------
+
+import { marathonFilms, marathonStarts, layoutAround, MarathonSchema } from '../src/programmer/marathons.js';
+import { upNextScript } from '../src/programmer/upnext.js';
+
+test('marathon titles: by collection or title words, in release, title or my order; rating limit applies', () => {
+  const films = [
+    film({ id: 'a', title: 'Return of the Jedi', year: 1983, tags: ['Star Wars Collection'], rating: 'PG' }),
+    film({ id: 'b', title: 'Star Wars', year: 1977, tags: ['Star Wars Collection'], rating: 'PG' }),
+    film({ id: 'c', title: 'The Empire Strikes Back', year: 1980, tags: ['star wars collection'], rating: 'PG' }),
+    film({ id: 'd', title: 'Rogue One', year: 2016, tags: [], rating: 'PG-13' }),
+    film({ id: 'e', title: 'Spaceballs', year: 1987, tags: ['Comedy'], rating: 'PG' }),
+  ];
+  const m = MarathonSchema.parse({ id: 'sw', name: 'Star Wars', channelId: 'ch-1', collection: 'Star Wars Collection' });
+  assert.deepEqual(marathonFilms(m, films).films.map((f) => f.id), ['b', 'c', 'a']);
+  assert.deepEqual(marathonFilms({ ...m, order: 'custom', customOrder: ['a', 'b'] }, films).films.map((f) => f.id), ['a', 'b', 'c']);
+  assert.deepEqual(marathonFilms({ ...m, skip: ['c'] }, films).films.map((f) => f.id), ['b', 'a']);
+  const byWords = { ...m, pick: 'title' as const, titleWords: 'star wars, rogue, jedi' };
+  assert.deepEqual(marathonFilms(byWords, films).films.map((f) => f.id), ['b', 'a', 'd']);
+  const kids = PlanSchema.parse({ maxRating: 'PG' });
+  const r = marathonFilms(byWords, films, kids);
+  assert.deepEqual(r.films.map((f) => f.id), ['b', 'a']);
+  assert.deepEqual(r.blocked.map((f) => f.id), ['d']);
+});
+
+test('marathon start times: weekdays or a one-off date, moved to the next start mark', () => {
+  const m = MarathonSchema.parse({ id: 'x', name: 'X', channelId: 'c', days: [0, 6], startTime: '12:10' });
+  const from = new Date(2026, 11, 14).getTime(); // Monday
+  const starts = marathonStarts(m, from, from + 7 * 86_400_000, 30).map((t) => new Date(t));
+  assert.deepEqual(starts.map((d) => [d.getDay(), d.getHours(), d.getMinutes()]), [[6, 12, 30], [0, 12, 30]]);
+  assert.deepEqual(marathonStarts(m, from, from + 7 * 86_400_000, 0).map((t) => new Date(t).getMinutes()), [10, 10]);
+  const once = { ...m, date: '2026-12-31', startTime: '20:00' };
+  assert.deepEqual(marathonStarts(once, from, from + 30 * 86_400_000), [new Date(2026, 11, 31, 20).getTime()]);
+  assert.deepEqual(marathonStarts({ ...m, enabled: false }, from, from + 7 * 86_400_000), []);
+});
+
+test('regular picks fill around a marathon; only titles that finish in time go before it', () => {
+  const H = 3_600_000;
+  const slot = (f: Film) => f.durationMs;
+  const a = film({ id: 'a', durationMs: 2 * H });
+  const b = film({ id: 'b', durationMs: 2 * H });
+  const short = film({ id: 's', durationMs: 1 * H });
+  const m1 = film({ id: 'm1', durationMs: 2 * H });
+  const m2 = film({ id: 'm2', durationMs: 2 * H });
+  const mar = { id: 'x', name: 'X', part: 1, of: 2 };
+  const placed = layoutAround([a, b], [short], [{ film: m1, start: 3 * H, marathon: mar }, { film: m2, start: 5 * H, marathon: { ...mar, part: 2 } }], 0, 10 * H, slot);
+  // a (0-2h), then b doesn't fit before 3h, the spare 1h title does; then the marathon; then b,
+  // and the picks go round again to fill the hours.
+  assert.deepEqual(placed.map((p) => p.film.id), ['a', 's', 'm1', 'm2', 'b', 'a']);
+  assert.equal(placed[2]!.fixedStart, 3 * H);
+  // Nothing fits: the gap stays a break.
+  const gap = layoutAround([b], [], [{ film: m1, start: 1 * H, marathon: mar }], 0, 4 * H, slot);
+  assert.deepEqual(gap.map((p) => [p.film.id, p.fixedStart]), [['m1', 1 * H], ['b', undefined]]);
+});
+
+test('a marathon airs in order at its time inside the lineup, and scheduled rebuilds wait for it to end', async () => {
+  const { programmer, fake } = await setup();
+  const plan = PlanSchema.parse({ enabled: true, mood: 'anything', maxRating: 'R', lineupHours: 24, padMinutes: 30, intros: false, upNext: false });
+  await programmer.plans.setPlan('ch-1', plan);
+  await programmer.plans.setMarathon({ id: 'night', name: 'Fright Night', channelId: 'ch-1', pick: 'title', titleWords: 'Hollow Pines, The Long Night, Fist Of Fury', days: [6], startTime: '12:00' });
+  const now = new Date(2026, 11, 19, 8, 7).getTime(); // Saturday 08:07
+  const r = await programmer.build('ch-1', { write: true, now });
+  const mar = r.items.filter((i) => i.marathon);
+  assert.deepEqual(mar.map((i) => i.title), ['The Long Night', 'Hollow Pines', 'Fist Of Fury Road'], 'release order');
+  assert.equal(mar[0]!.start, new Date(2026, 11, 19, 12, 0).getTime(), 'starts at noon');
+  assert.equal(mar[1]!.start, mar[0]!.start + 2 * 3_600_000, 'next part on the next mark (101 min -> 2h)');
+  assert.deepEqual(mar.map((i) => i.marathon!.part), [1, 2, 3]);
+  // Marathon titles don't air twice in the same lineup.
+  for (const t of mar) assert.equal(r.items.filter((i) => i.programId === t.programId).length, 1);
+  // Everything still starts on a mark, and nothing overlaps.
+  const content = r.items.filter((i) => i.kind !== 'intro');
+  for (let i = 1; i < content.length; i++) assert.ok(content[i]!.start >= content[i - 1]!.start + content[i - 1]!.minutes * MIN - 1000);
+  // The written lineup adds up to the item times.
+  const lineup = fake.state.lineups['ch-1']!;
+  let t = r.startTime;
+  for (const x of lineup) {
+    if (x.type === 'content') {
+      const it = r.items.find((i) => i.programId === x.id && i.start === t);
+      assert.ok(it, `content ${x.id} at ${new Date(t).toISOString()}`);
+    }
+    t += x.duration;
+  }
+  // Holds: a rebuild that falls due during the marathon waits until it ends.
+  const hold = programmer.plans.state('ch-1').holds!;
+  assert.equal(hold[0]![0], mar[0]!.start);
+  const during = hold[0]![0] + 3_600_000;
+  programmer.plans.state('ch-1').lastRunAt = during - 30 * 3_600_000; // overdue
+  await programmer.tick(during);
+  assert.deepEqual(programmer.lastTick!.ran, [], 'held during the marathon');
+  await programmer.tick(hold[0]![1] + 60_000);
+  assert.deepEqual(programmer.lastTick!.ran, ['Late Night'], 'rebuilt once it ended');
+});
+
+test('"Up next" lower-thirds sit at the start of each break, intros at the end, features on the mark', async () => {
+  const { programmer, fake } = await setup();
+  const cfg = programmer.cfg;
+  const { IntroMaker } = await import('../src/programmer/intros.js');
+  const { UpNextMaker } = await import('../src/programmer/upnext.js');
+  let n = 0;
+  const ups: any[] = [];
+  class FakeIntro extends IntroMaker {
+    override async make() {
+      return { file: `intro-${n++}.mp4`, seconds: 20 };
+    }
+    override async prune() {
+      return 0;
+    }
+  }
+  class FakeUp extends UpNextMaker {
+    override async make(s: any) {
+      ups.push(s);
+      return { file: `upnext-${n++}.mp4`, seconds: 8 };
+    }
+    override async prune() {
+      return 0;
+    }
+  }
+  const tts = { label: 'none', speak: async () => null };
+  (programmer as any).intros = new FakeIntro(cfg, programmer.llm, tts);
+  (programmer as any).upNext = new FakeUp(cfg, tts);
+  programmer.scanPollMs = 1;
+  const base = cfg.tunarr.clipsPath;
+  const paths = ['station-ids', 'commercials', 'promos', 'intros'].map((f) => `${base}/${f}`);
+  const origFetch = (fake as any).fetchImpl;
+  (programmer.tunarr as any).fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    const p = new URL(url).pathname.replace(/^\/api/, '');
+    if ((init.method ?? 'GET') === 'GET' && p === '/media-sources') {
+      const list = (await (await origFetch(url, init)).json()).filter((s: any) => s.id !== 's2');
+      list.push({ id: 'clips-src', type: 'local', name: 'AI Host Clips', paths, libraries: paths.map((k, i) => ({ id: `cl${i}`, name: k, mediaType: 'other_videos', externalKey: k })) });
+      return new Response(JSON.stringify(list));
+    }
+    if (p === '/media-sources/clips-src/scan') return new Response('');
+    if (p === '/media-sources/clips-src/all/status') return new Response(JSON.stringify({ state: 'not_scanning' }));
+    if (p === '/media-libraries/cl3/programs') {
+      const result = Array.from({ length: 40 }, (_, i) => [
+        { type: 'content', id: `intro-prog-${i}`, duration: 20_000, program: { externalId: `${base}/intros/intro-${i}.mp4` } },
+        { type: 'content', id: `up-prog-${i}`, duration: 8_000, program: { externalId: `${base}/intros/upnext-${i}.mp4` } },
+      ]).flat();
+      return new Response(JSON.stringify({ result, total: result.length }));
+    }
+    return origFetch(url, init);
+  }) as typeof fetch;
+
+  await programmer.plans.setPlan('ch-1', PlanSchema.parse({ enabled: true, mood: 'late night dread', maxRating: 'R', lineupHours: 6, padMinutes: 30 }));
+  const now = Date.parse('2026-12-20T15:07:30Z');
+  const r = await programmer.build('ch-1', { write: true, now });
+  const features = r.items.filter((i) => i.kind === 'movie');
+  const upItems = r.items.filter((i) => i.kind === 'upnext');
+  assert.equal(upItems.length, features.length - 1, 'every feature but the first: ' + r.notes.join(' / '));
+  for (let k = 1; k < features.length; k++) {
+    const f = features[k]!;
+    const prev = features[k - 1]!;
+    assert.equal(new Date(f.start).getMinutes() % 30, 0, 'feature still on the mark');
+    const up = upItems[k - 1]!;
+    assert.equal(up.start, prev.start + prev.minutes * MIN, 'airs the moment the last feature ends');
+    assert.ok(up.title.includes(f.title));
+    assert.equal(r.items[r.items.indexOf(f) - 1]!.kind, 'intro', 'the intro still leads straight into the feature');
+  }
+  // The clip knows what's next, when, what follows, and what just ended.
+  assert.equal(ups[0].next.title, features[1]!.title);
+  assert.equal(ups[0].start, features[1]!.start);
+  assert.equal(ups[0].prevProgramId, features[0]!.programId);
+  assert.equal(ups[0].later?.title, features[2]?.title);
+  const lineup = fake.state.lineups['ch-1']!;
+  const i = lineup.findIndex((x: any) => x.id === 'up-prog-1' || String(x.id).startsWith('up-prog'));
+  assert.equal(lineup[i - 1].type, 'content', 'right after the feature');
+  assert.equal(lineup[i + 1].type, 'flex', 'then the break');
+});
+
+test('up-next wording: marathon parts and the plain kind', () => {
+  const station = { ...loadConfig().station, timezone: 'Asia/Bangkok', locale: 'en-US' };
+  const now = Date.parse('2026-12-19T05:00:00Z');
+  const next = film({ title: 'The Empire Strikes Back', year: 1980, rating: 'PG', durationMs: 124 * MIN, genres: ['Science Fiction'] });
+  const s = upNextScript({ next, start: Date.parse('2026-12-19T07:00:00Z'), marathon: { name: 'Star Wars', part: 2, of: 9 }, channelName: 'Saga', channelNumber: 7, later: { title: 'Return of the Jedi', start: Date.parse('2026-12-19T09:30:00Z') } }, station, now);
+  assert.equal(s.time, '2:00 PM');
+  assert.equal(s.kicker, 'STAR WARS MARATHON \u00b7 PART 2 OF 9');
+  assert.match(s.voiceover, /Star Wars marathon rolls on\. Part 2 of 9/);
+  assert.match(s.meta, /1980.*PG.*2h 4m/);
+  assert.equal(s.later, 'LATER  Return of the Jedi \u00b7 4:30 PM');
+  const plain = upNextScript({ next, start: Date.parse('2026-12-19T13:00:00Z'), channelName: 'Saga', channelNumber: 7 }, station, now, () => 0);
+  assert.equal(plain.voiceover, 'Up next on Saga: The Empire Strikes Back. Tonight at 8:00 PM.');
+  assert.equal(plain.kicker, '');
+});

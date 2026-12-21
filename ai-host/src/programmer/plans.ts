@@ -5,6 +5,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { MarathonSchema, type Marathon } from './marathons.js';
 
 export const ORDERS = ['flow', 'release', 'title', 'random'] as const;
 export const REFRESHES = ['daily', 'weekly', 'manual'] as const;
@@ -45,6 +46,8 @@ export const PlanSchema = z.object({
   holidayMinTitles: z.number().int().min(1).max(50).default(3),
   /** The AI host introduces each feature in the break just before it. */
   intros: z.boolean().default(true),
+  /** An "Up next" lower-third airs as each feature ends, naming the next one and its time. */
+  upNext: z.boolean().default(true),
   // ---- hard rules: a title failing any of these never airs ----
   /** Highest content rating allowed, e.g. "PG-13". Empty = no limit. */
   maxRating: z.string().default(''),
@@ -70,7 +73,7 @@ export type Plan = z.infer<typeof PlanSchema>;
 
 export type PlannedItem = {
   programId: string;
-  kind?: 'movie' | 'episode' | 'intro';
+  kind?: 'movie' | 'episode' | 'intro' | 'upnext';
   showId?: string;
   title: string;
   year: number | null;
@@ -78,6 +81,8 @@ export type PlannedItem = {
   start: number;
   minutes: number;
   why?: string;
+  /** Marathon features: which marathon, and which part. */
+  marathon?: { id: string; name: string; part: number; of: number };
 };
 
 export type ChannelState = {
@@ -89,13 +94,15 @@ export type ChannelState = {
   history: Record<string, number>;
   /** Per show: the last episode known to have aired, and this build's bookings. */
   shows?: Record<string, { resumeAfter?: string; booked: { e: string; at: number }[] }>;
+  /** Marathons in the written lineup: scheduled rebuilds wait until they end. */
+  holds?: [number, number][];
   lastLineup?: { builtAt: number; method: string; theme?: string; items: PlannedItem[]; note?: string };
 };
 
-type FileShape = { plans: Record<string, Plan>; state: Record<string, ChannelState> };
+type FileShape = { plans: Record<string, Plan>; state: Record<string, ChannelState>; marathons: Marathon[] };
 
 export class PlanStore {
-  private data: FileShape = { plans: {}, state: {} };
+  private data: FileShape = { plans: {}, state: {}, marathons: [] };
   constructor(readonly file: string) {}
 
   async load(): Promise<void> {
@@ -107,7 +114,13 @@ export class PlanStore {
         if (parsed.success) plans[id] = parsed.data;
         else console.warn(`[programmer] ignoring bad plan for channel ${id}: ${parsed.error.message}`);
       }
-      this.data = { plans, state: raw.state ?? {} };
+      const marathons: Marathon[] = [];
+      for (const m of raw.marathons ?? []) {
+        const parsed = MarathonSchema.safeParse(m);
+        if (parsed.success) marathons.push(parsed.data);
+        else console.warn(`[programmer] ignoring bad marathon: ${parsed.error.message}`);
+      }
+      this.data = { plans, state: raw.state ?? {}, marathons };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[programmer] could not read ${this.file}: ${(err as Error).message}`);
     }
@@ -137,6 +150,27 @@ export class PlanStore {
     this.data.plans[channelId] = plan;
     await this.save();
     return plan;
+  }
+
+  marathons(): Marathon[] {
+    return this.data.marathons;
+  }
+
+  async setMarathon(input: unknown): Promise<Marathon> {
+    const m = MarathonSchema.parse(input);
+    const i = this.data.marathons.findIndex((x) => x.id === m.id);
+    if (i >= 0) this.data.marathons[i] = m;
+    else this.data.marathons.push(m);
+    await this.save();
+    return m;
+  }
+
+  async removeMarathon(id: string): Promise<boolean> {
+    const before = this.data.marathons.length;
+    this.data.marathons = this.data.marathons.filter((m) => m.id !== id);
+    if (this.data.marathons.length === before) return false;
+    await this.save();
+    return true;
   }
 
   state(channelId: string): ChannelState {

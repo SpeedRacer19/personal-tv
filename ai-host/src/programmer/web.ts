@@ -8,6 +8,9 @@
 //   PUT  /api/programmer/holiday-picks       countries and religions whose holidays are on
 //   PUT  /api/programmer/holidays/:id        add or edit a holiday
 //   DELETE /api/programmer/holidays/:id      delete a custom holiday, or reset a built-in one
+//   POST /api/programmer/marathons/match     the titles a (draft) marathon would air, in order
+//   PUT  /api/programmer/marathons/:id       add or edit a marathon
+//   DELETE /api/programmer/marathons/:id     delete a marathon
 
 import type http from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -18,6 +21,8 @@ import { defaultHours, type Programmer } from './index.js';
 import { fillShell } from '../ui/shell.js';
 import type { TunarrChannel } from '../tunarr.js';
 import { COUNTRIES, FAITHS, holidayAt, nextOccurrence } from '../holidays.js';
+import { franchiseSuggestions, marathonFilms, marathonStarts, MarathonSchema, MARATHON_ORDERS, type Marathon } from './marathons.js';
+import type { Film } from './catalog.js';
 
 const PAGE = readFileSync(fileURLToPath(new URL('./page.html', import.meta.url)), 'utf8');
 
@@ -62,6 +67,25 @@ export function programmerRoutes(programmer: Programmer) {
       if (req.method === 'PUT' && p === '/api/programmer/holiday-picks') {
         send(res, 200, await programmer.holidays.setPicks(await readBody(req)));
         return true;
+      }
+      if (req.method === 'POST' && p === '/api/programmer/marathons/match') {
+        const body = (await readBody(req)) as Record<string, unknown>;
+        const m = MarathonSchema.parse({ id: 'draft', name: 'draft', ...body });
+        const cat = await programmer.getCatalog();
+        send(res, 200, marathonSummary(programmer, m, cat.films, true));
+        return true;
+      }
+      const mm = p.match(/^\/api\/programmer\/marathons\/([a-z0-9-]+)$/);
+      if (mm) {
+        if (req.method === 'PUT') {
+          const body = (await readBody(req)) as Record<string, unknown>;
+          send(res, 200, await programmer.plans.setMarathon({ ...body, id: mm[1] }));
+          return true;
+        }
+        if (req.method === 'DELETE') {
+          send(res, (await programmer.plans.removeMarathon(mm[1]!)) ? 200 : 404, { ok: true });
+          return true;
+        }
       }
       const hm = p.match(/^\/api\/programmer\/holidays\/([a-z0-9-]+)$/);
       if (hm) {
@@ -135,7 +159,9 @@ async function overview(programmer: Programmer) {
     skippedNoDuration: cat?.skippedNoDuration ?? 0,
     libraries: cat?.libraries ?? [],
     ...(cat ? facets(cat.films) : { genres: [], tags: [] }),
-    choices: { ratings: RATING_CHOICES, contents: CONTENTS, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES },
+    choices: { ratings: RATING_CHOICES, contents: CONTENTS, orders: ORDERS, refreshes: REFRESHES, padMinutes: PAD_MINUTES, marathonOrders: MARATHON_ORDERS },
+    franchises: cat ? franchiseSuggestions(cat.films) : [],
+    marathons: programmer.plans.marathons().map((m) => ({ ...m, ...(cat ? marathonSummary(programmer, m, cat.films, false) : {}) })),
     lastTick: programmer.lastTick,
     holidays: holidayOverview(programmer),
     channels: channels.map((c) => {
@@ -178,5 +204,22 @@ function holidayOverview(programmer: Programmer) {
       edited: store.isEdited(hol.id),
       nextDay: nextOccurrence(hol, now)?.day ?? null,
     })),
+  };
+}
+
+/** What a marathon airs: its titles in order, those the rating limit keeps out, total length, and the next airings. */
+function marathonSummary(programmer: Programmer, m: Marathon, films: Film[], withTitles: boolean) {
+  const plan = programmer.plans.plan(m.channelId);
+  const { films: list, blocked } = marathonFilms(m, films, plan);
+  const pad = plan.padMinutes * 60_000;
+  const minutes = Math.round(list.reduce((s, f) => s + (pad ? Math.ceil(f.durationMs / pad) * pad : f.durationMs), 0) / 60_000);
+  const now = Date.now();
+  const show = (f: Film) => ({ id: f.id, title: f.title, year: f.year, rating: f.rating, minutes: Math.round(f.durationMs / 60_000) });
+  return {
+    count: list.length,
+    minutes,
+    nextStarts: marathonStarts(m, now, now + 35 * 86_400_000, plan.padMinutes).slice(0, 3),
+    channelManaged: plan.enabled,
+    ...(withTitles ? { titles: list.map(show), blocked: blocked.map(show) } : { blockedCount: blocked.length }),
   };
 }

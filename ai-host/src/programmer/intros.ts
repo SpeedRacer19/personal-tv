@@ -37,6 +37,8 @@ export type IntroSubject = {
   channelNumber: number;
   /** Holiday channels: the holiday, and whether the feature airs on the day itself. */
   holiday?: { name: string; greeting: string; onTheDay: boolean };
+  /** Marathon features: which marathon, and which part. */
+  marathon?: { name: string; part: number; of: number };
 };
 
 const IntroSchema = z.object({
@@ -85,7 +87,10 @@ export function holidayGreeting(s: IntroSubject, stationName: string): string {
 
 export function templateVoiceover(s: IntroSubject, when: string, stationName = ''): string {
   const hello = holidayGreeting(s, stationName);
-  return hello ? `${hello} ${plainVoiceover(s, when)}` : plainVoiceover(s, when);
+  const m = s.marathon;
+  const lead = m ? `${m.part === 1 ? `Our ${m.name} marathon begins.` : `The ${m.name} marathon continues with part ${m.part} of ${m.of}.`} ` : '';
+  const body = lead + plainVoiceover(s, when);
+  return hello ? `${hello} ${body}` : body;
 }
 
 function plainVoiceover(s: IntroSubject, when: string): string {
@@ -136,6 +141,9 @@ export class IntroMaker {
         `Introduce ${s.film.kind === 'show' ? 'this TV show block' : 'this movie'}: "${s.film.title}". It starts ${when} on channel ${s.channelNumber} (${s.channelName}).`,
         ...facts,
         ...holidayLines(s, cfg.station.name),
+        ...(s.marathon
+          ? [`It is part ${s.marathon.part} of ${s.marathon.of} in the channel's ${s.marathon.name} marathon, shown in order. Say so${s.marathon.part === 1 ? ' and welcome viewers to the marathon' : ''}.`]
+          : []),
         'Return {"headline": "max 7 words", "trivia": ["up to 3 short on-screen fact lines, max 8 words each"], "voiceover": "35 to 50 words, mention the title and one or two of the facts"}.',
       ].join('\n'),
       { purpose: 'intros' },
@@ -143,7 +151,9 @@ export class IntroMaker {
     const parsed = reply ? IntroSchema.safeParse(extract(reply)) : null;
     const base = {
       kind: 'promo' as const,
-      tag: s.holiday
+      tag: s.marathon
+        ? `${s.marathon.name} marathon \u00b7 ${s.marathon.part} of ${s.marathon.of}`.toUpperCase()
+        : s.holiday
         ? (s.holiday.onTheDay ? s.holiday.greeting || `Happy ${s.holiday.name}` : `${s.holiday.name} feature`).toUpperCase()
         : s.film.kind === 'show' ? 'UP NEXT' : 'FEATURE PRESENTATION',
       subline: when,
